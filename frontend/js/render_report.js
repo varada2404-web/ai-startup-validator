@@ -57,6 +57,39 @@ const NAV_TABS = Object.freeze([
   ["diagnostics", "Diagnostics"],
 ]);
 
+function createEvidenceResolvers(evidenceSection) {
+  const evidence = evidenceSection || {};
+  const sourceIds = new Set(
+    (Array.isArray(evidence.canonical_sources) ? evidence.canonical_sources : [])
+      .map((source) => source?.canonical_source_id || source?.source_id)
+      .filter((id) => typeof id === "string" && id),
+  );
+  const originalToCanonical = new Map();
+  const mappings = evidence.original_source_id_mappings;
+  if (mappings && typeof mappings === "object" && !Array.isArray(mappings)) {
+    for (const [originalId, canonicalId] of Object.entries(mappings)) {
+      if (typeof originalId === "string" && sourceIds.has(canonicalId)) {
+        originalToCanonical.set(originalId, canonicalId);
+      }
+    }
+  } else if (Array.isArray(mappings)) {
+    for (const mapping of mappings) {
+      if (typeof mapping?.original_source_id === "string" && sourceIds.has(mapping?.canonical_source_id)) {
+        originalToCanonical.set(mapping.original_source_id, mapping.canonical_source_id);
+      }
+    }
+  }
+  const claimIds = new Set(
+    (Array.isArray(evidence.canonical_claims) ? evidence.canonical_claims : [])
+      .map((claim) => claim?.claim_id)
+      .filter((id) => typeof id === "string" && id),
+  );
+  return {
+    resolveSourceId: (id) => sourceIds.has(id) ? id : originalToCanonical.get(id) || null,
+    resolveClaimId: (id) => claimIds.has(id) ? id : null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 1. Metadata Strip
 // ---------------------------------------------------------------------------
@@ -415,17 +448,35 @@ function renderEvidenceConfidenceSection(
       top.append(createBadge(srcId, "user"));
       if (src.domain) top.append(createBadge(src.domain, "neutral"));
       if (src.published_date) top.append(createBadge(src.published_date, "neutral"));
-      if (typeof src.relevance_score === "number") {
-        top.append(createBadge(`Relevance ${formatScore(src.relevance_score)}`, "model"));
-      }
+      if (src.reliability) top.append(createBadge(`Reliability: ${formatLabel(src.reliability)}`, "model"));
       sCard.append(top);
       sCard.append(el("h4", "", src.title || src.url || srcId));
-      if (src.url) {
-        sCard.append(createExternalLink(src.url, src.url, "source-url"));
+      const sourceUrl = src.canonical_url || src.url;
+      if (sourceUrl) {
+        sCard.append(createExternalLink(sourceUrl, sourceUrl, "source-url"));
       }
-      if (src.snippet || src.content_snippet) {
-        sCard.append(el("p", "swot-finding-detail", src.snippet || src.content_snippet));
+      if (src.publisher) appendField(sCard, "Publisher", src.publisher);
+      if (Array.isArray(src.snippets) && src.snippets.length > 0) {
+        const snippets = src.snippets.map((snippet) => `${snippet.agent || "Source"}: ${snippet.text || ""}${snippet.is_truncated ? " (excerpt truncated)" : ""}`);
+        appendLabeledList(sCard, "Retrieved excerpts", snippets);
       }
+      if (Array.isArray(src.origins) && src.origins.length > 0) {
+        const originNotes = src.origins.map((origin) => {
+          const details = [
+            origin.agent,
+            origin.original_source_id,
+            ...(Array.isArray(origin.categories) && origin.categories.length
+              ? [`Categories: ${origin.categories.join(", ")}`]
+              : []),
+            ...(Array.isArray(origin.queries) && origin.queries.length
+              ? [`Queries: ${origin.queries.join("; ")}`]
+              : []),
+          ].filter(Boolean);
+          return details.join(" · ");
+        });
+        appendLabeledList(sCard, "Provenance", originNotes);
+      }
+      if (src.duplicate_count > 0) appendField(sCard, "Merged duplicate records", src.duplicate_count);
       if (Array.isArray(src.contributing_agents) && src.contributing_agents.length > 0) {
         appendField(sCard, "Contributing Agents", src.contributing_agents.map(formatLabel).join(", "));
       }
@@ -472,13 +523,21 @@ function renderEvidenceConfidenceSection(
     const grid = el("div", "tp-grid-two");
     for (const cl of ec.canonical_claims) {
       const cCard = el("div", "tp-subcard");
+      if (cl.claim_id) cCard.id = `eval-claim-${encodeURIComponent(cl.claim_id)}`;
       const top = el("div", "tp-badge-row");
       if (cl.claim_id) top.append(createBadge(cl.claim_id, "neutral"));
       if (cl.epistemic_type) top.append(createEpistemicBadge(cl.epistemic_type));
       cCard.append(top);
-      cCard.append(el("p", "swot-finding-text", cl.claim || cl.statement || ""));
-      appendField(cCard, "Source Excerpt", cl.source_snippet);
-      appendEvidenceRefs(cCard, cl.canonical_source_ids || cl.source_ids);
+      cCard.append(el("p", "swot-finding-text", cl.text || cl.claim || cl.statement || ""));
+      appendField(cCard, "Subject", cl.subject);
+      appendField(cCard, "Geography", cl.geography);
+      appendField(cCard, "Reporting period", cl.reporting_period);
+      if (cl.inference_basis) appendField(cCard, "Inference basis", cl.inference_basis);
+      appendLabeledList(cCard, "Assumptions", cl.assumptions);
+      if (Array.isArray(cl.supporting_excerpts) && cl.supporting_excerpts.length > 0) {
+        appendLabeledList(cCard, "Supporting excerpts", cl.supporting_excerpts.map((ref) => `${ref.source_title || ref.canonical_source_id}: ${ref.excerpt || ""}`));
+      }
+      appendEvidenceRefs(cCard, cl.canonical_source_ids || cl.source_ids, evidenceOptions);
       grid.append(cCard);
     }
     clSub.append(grid);
@@ -512,6 +571,24 @@ function renderEvidenceConfidenceSection(
       const forecastPeriod = cellText(fact.forecast_period);
       const period = [year, forecastPeriod].filter((value) => value !== "—").join(" · ") || "—";
       const tr = el("tr");
+      const evidenceCell = el("td");
+      const sourceRefs = [nf.canonical_source_id, nf.original_source_id].filter(
+        (id, index, values) => typeof id === "string" && id && values.indexOf(id) === index,
+      );
+      const claimRefs = typeof nf.claim_id === "string" && nf.claim_id ? [nf.claim_id] : [];
+      if (sourceRefs.length || claimRefs.length) {
+        appendEvidenceRefs(evidenceCell, {
+          canonical_source_ids: typeof nf.canonical_source_id === "string" && nf.canonical_source_id
+            ? [nf.canonical_source_id]
+            : [],
+          original_source_ids: typeof nf.original_source_id === "string" && nf.original_source_id
+            ? [nf.original_source_id]
+            : [],
+          claim_ids: claimRefs,
+        }, evidenceOptions);
+      } else {
+        evidenceCell.textContent = "No source or claim reference provided.";
+      }
       tr.append(
         el("td", "", typeof fact.metric_type === "string" && fact.metric_type.trim() ? formatLabel(fact.metric_type) : "Metric"),
         el("td", "", cellText(fact.value)),
@@ -952,6 +1029,7 @@ export function renderFinalEvaluationReport(
     const evCard = sectionCards.get("evidence");
     if (evCard && evCard.hidden) selectSection("evidence");
   };
+  const evidenceOptions = createEvidenceResolvers(response.evidence_and_confidence);
 
   if (navNode) {
     const navBar = el("div", "report-nav-bar");
