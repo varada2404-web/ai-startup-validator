@@ -24,6 +24,13 @@ from app.agents.market_analysis import (
 )
 from app.agents.orchestrator.runner import SequentialAgentOrchestrator
 from app.agents.orchestrator.schemas import OrchestrationResponse, StartupSubmission
+from app.agents.startup_advisor import (
+    AdvisorMessageRequest,
+    AdvisorMessageResponse,
+    AdvisorSessionResponse,
+    StartupAdvisorService,
+    load_advisor_context,
+)
 from app.agents.web_search.agent1_runner import (
     Agent1Runner,
     Agent1SearchFailedError,
@@ -1117,6 +1124,7 @@ def validate_evaluation_input_endpoint(
     tags=["Evaluations (v2)"],
 )
 async def run_two_phase_evaluation(
+    request: Request,
     payload: StartupSubmission = Depends(validate_evaluation_submission),
     _run_guard: None = Depends(acquire_active_run_guard),
     _live_slot: None = Depends(acquire_live_run_slot),
@@ -1166,7 +1174,7 @@ async def run_two_phase_evaluation(
 
     try:
         # Verify concrete response JSON-serializability before returning.
-        result.model_dump(mode="json")
+        serialized_eval = result.model_dump(mode="json")
     except (TypeError, ValueError, ValidationError) as exc:
         logger.exception("Failed to serialize FinalEvaluationResponse.")
         raise HTTPException(
@@ -1177,7 +1185,119 @@ async def run_two_phase_evaluation(
             },
         ) from exc
 
+    # Persist completed evaluation so optional Agent 07 Advisor can load it by evaluation_id
+    # without ever rerunning Agents 01–06.
+    run_store = getattr(request.app.state, "run_store", None)
+    if run_store is not None and hasattr(run_store, "save_evaluation"):
+        try:
+            run_store.save_evaluation(
+                evaluation_id=result.metadata.evaluation_id,
+                run_id=result.metadata.run_id,
+                payload_dict=serialized_eval,
+                created_at=(
+                    result.metadata.generated_at.isoformat()
+                    if result.metadata.generated_at
+                    else None
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Could not persist completed evaluation %s to run_store; continuing response.",
+                result.metadata.evaluation_id,
+            )
+
     return result
+
+
+# ---------------------------------------------------------------------------
+# Agent 07 — Optional Dual-Mode Startup Advisor Endpoints
+# ---------------------------------------------------------------------------
+
+
+def get_startup_advisor_service(
+    request: Request,
+    shared_llm_service: LLMFallbackService | None = Depends(get_shared_llm_service),
+) -> StartupAdvisorService:
+    """Build the optional Agent 07 StartupAdvisorService reusing shared Gemini/Groq wiring."""
+    config = getattr(request.app.state, "config", None)
+    mode = "live" if (config is not None and getattr(config, "mode", "demo") == "live") else "demo"
+    return StartupAdvisorService(
+        mode=mode,
+        llm_service=shared_llm_service if mode == "live" else None,
+    )
+
+
+@app.post(
+    "/api/v1/evaluations/{evaluation_id}/advisor/session",
+    response_model=AdvisorSessionResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Startup Advisor (Agent 07)"],
+)
+async def create_advisor_session(
+    evaluation_id: str,
+    request: Request,
+    advisor_service: StartupAdvisorService = Depends(get_startup_advisor_service),
+) -> AdvisorSessionResponse:
+    """Load a persisted evaluation by evaluation_id and generate the initial Advisor brief."""
+    run_store = getattr(request.app.state, "run_store", None)
+    if run_store is None or not hasattr(run_store, "get_evaluation"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "evaluation_store_unavailable",
+                "message": "Evaluation persistence store is not available.",
+            },
+        )
+    context = load_advisor_context(run_store, evaluation_id)
+    if context is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "evaluation_not_found",
+                "message": (
+                    "No persisted evaluation was found for this evaluation_id. "
+                    "Run a startup evaluation first before starting the Advisor."
+                ),
+            },
+        )
+    return await advisor_service.create_session(context)
+
+
+@app.post(
+    "/api/v1/evaluations/{evaluation_id}/advisor/message",
+    response_model=AdvisorMessageResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Startup Advisor (Agent 07)"],
+)
+async def send_advisor_message(
+    evaluation_id: str,
+    payload: AdvisorMessageRequest,
+    request: Request,
+    advisor_service: StartupAdvisorService = Depends(get_startup_advisor_service),
+) -> AdvisorMessageResponse:
+    """Answer a founder question grounded strictly in the persisted evaluation."""
+    run_store = getattr(request.app.state, "run_store", None)
+    if run_store is None or not hasattr(run_store, "get_evaluation"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "evaluation_store_unavailable",
+                "message": "Evaluation persistence store is not available.",
+            },
+        )
+    context = load_advisor_context(run_store, evaluation_id)
+    if context is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "evaluation_not_found",
+                "message": (
+                    "No persisted evaluation was found for this evaluation_id. "
+                    "Run a startup evaluation first before chatting with the Advisor."
+                ),
+            },
+        )
+    return await advisor_service.answer_message(context, payload)
 
 
 # Preserve this app's Agent 1 and Agent 2 handlers as we compose them with staging's M1/M2

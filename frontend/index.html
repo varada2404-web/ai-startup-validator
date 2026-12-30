@@ -7,7 +7,8 @@
   <meta name="description" content="PitchCheck turns startup ideas into evidence-backed opportunity evaluations through six specialized research and strategy agents.">
   <title>PitchCheck — AI Startup Validation Studio</title>
   <link rel="stylesheet" href="/css/styles.css">
-  <script type="module" src="/js/bootstrap.js"></script>
+  <link rel="stylesheet" href="/css/advisor.css?v=2">
+  <script type="module" src="/js/bootstrap.js?v=2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -16,6 +17,7 @@
     <nav class="main-nav" aria-label="Main navigation">
       <a href="#idea-studio">Overview</a>
       <a href="#research-progress">Validation Workspace</a>
+      <a id="nav-advisor-link" href="#saved-advisor-section">07 Advisor</a>
       <a id="nav-report-link" href="#evaluation-report" hidden>Evaluation Report</a>
     </nav>
     <div class="topbar-meta">
@@ -107,6 +109,31 @@
           </div>
         </div>
         <div class="tp-workspace" id="evaluation-workspace" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="progress-chapter" id="saved-advisor-section" aria-labelledby="saved-advisor-title">
+      <div class="chapter-inner">
+        <div class="progress-intro report-intro">
+          <p class="eyebrow"><span class="eyebrow-line"></span> AGENT 07 · STARTUP ADVISOR</p>
+          <h2 id="saved-advisor-title">Continue With a<br><em>Saved Evaluation.</em></h2>
+          <p>Already have a completed PitchCheck evaluation ID? Load the Dual-Mode Startup Advisor directly without rerunning Agents 01–06.</p>
+        </div>
+        <form id="saved-advisor-form" class="advisor-loader-form" novalidate>
+          <label class="skip-link" for="saved-evaluation-id">Persisted Evaluation ID</label>
+          <input
+            id="saved-evaluation-id"
+            name="evaluation_id"
+            type="text"
+            class="advisor-text-input"
+            maxlength="200"
+            placeholder="Paste a persisted evaluation ID (e.g., eval:pitch-...)"
+            autocomplete="off"
+          >
+          <button id="saved-advisor-submit" type="submit" class="primary-button">Open 07 Advisor</button>
+        </form>
+        <div id="saved-advisor-error" class="tp-callout tp-callout-danger" role="alert" hidden></div>
+        <div id="saved-advisor-root"></div>
       </div>
     </section>
 

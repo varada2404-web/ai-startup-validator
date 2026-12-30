@@ -40,6 +40,7 @@ import {
   renderMvpSection,
   renderSwotRiskSection,
 } from "./render_strategy.js";
+import { renderAdvisorSection } from "./advisor.js";
 
 const NAV_TABS = Object.freeze([
   ["all", "Full Evaluation"],
@@ -50,6 +51,7 @@ const NAV_TABS = Object.freeze([
   ["swot", "04 SWOT & Risk"],
   ["mvp", "05 MVP"],
   ["gtm", "06 Go-to-Market"],
+  ["advisor", "07 Advisor"],
   ["consistency", "Consistency"],
   ["evidence", "Evidence Library"],
   ["diagnostics", "Diagnostics"],
@@ -861,6 +863,8 @@ function renderDiagnosticsSection(diagnostics, { onJumpToEvidence = null } = {})
 // ---------------------------------------------------------------------------
 // Unified Top-Level FinalEvaluationResponse Renderer
 // ---------------------------------------------------------------------------
+let _activeAdvisorDeactivate = null;
+
 export function renderFinalEvaluationReport(
   response,
   {
@@ -880,6 +884,11 @@ export function renderFinalEvaluationReport(
   const reportRoot = root || document.querySelector("#evaluation-report-root");
 
   if (!reportRoot) return;
+
+  if (typeof _activeAdvisorDeactivate === "function") {
+    _activeAdvisorDeactivate();
+    _activeAdvisorDeactivate = null;
+  }
 
   clearChildren(reportRoot);
   if (navNode) clearChildren(navNode);
@@ -921,6 +930,8 @@ export function renderFinalEvaluationReport(
   const filterButtons = [];
   const sectionCards = new Map();
 
+  let advisorHandle = null;
+
   const selectSection = (targetKey) => {
     for (const [key, btn] of filterButtons) {
       const active = key === targetKey;
@@ -929,6 +940,11 @@ export function renderFinalEvaluationReport(
     }
     for (const [key, cardNode] of sectionCards.entries()) {
       cardNode.hidden = targetKey !== "all" && targetKey !== key;
+    }
+    if (targetKey === "advisor" && advisorHandle && typeof advisorHandle.activate === "function") {
+      advisorHandle.activate();
+    } else if (advisorHandle && typeof advisorHandle.deactivate === "function") {
+      advisorHandle.deactivate();
     }
   };
 
@@ -946,6 +962,7 @@ export function renderFinalEvaluationReport(
       const btn = el("button", `orchestration-filter-tab${key === "all" ? " is-active" : ""}`, label);
       btn.type = "button";
       safeSetAttr(btn, "role", "tab");
+      safeSetAttr(btn, "data-tab-key", key);
       safeSetAttr(btn, "aria-selected", key === "all" ? "true" : "false");
       safeAddListener(btn, "click", () => selectSection(key));
       filterButtons.push([key, btn]);
@@ -961,6 +978,9 @@ export function renderFinalEvaluationReport(
   const swotCard = renderSwotRiskSection(response.swot_risk_assessment, { onJumpToEvidence: jumpToEvidence });
   const mvpCard = renderMvpSection(response.mvp_recommendation, { onJumpToEvidence: jumpToEvidence });
   const gtmCard = renderGtmSection(response.gtm_strategy, { onJumpToEvidence: jumpToEvidence });
+  advisorHandle = renderAdvisorSection(response);
+  _activeAdvisorDeactivate = advisorHandle.deactivate || null;
+  const advisorCard = advisorHandle.card;
   const consistencyCard = renderCrossAgentConsistencySection(response.cross_agent_consistency, { onJumpToEvidence: jumpToEvidence });
   const evidenceCard = renderEvidenceConfidenceSection(response.evidence_and_confidence, {
     marketAssessment: response.market_assessment,
@@ -978,6 +998,7 @@ export function renderFinalEvaluationReport(
     ["swot", swotCard],
     ["mvp", mvpCard],
     ["gtm", gtmCard],
+    ["advisor", advisorCard],
     ["consistency", consistencyCard],
     ["evidence", evidenceCard],
     ["diagnostics", diagnosticsCard],

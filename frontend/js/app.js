@@ -9,6 +9,8 @@ import {
   validateEvaluationInput,
 } from "./api.js";
 import { API_CONFIGURATION_ERROR, MAX_GEOGRAPHY_LENGTH, MAX_IDEA_LENGTH, MAX_TARGET_CUSTOMER_LENGTH } from "./config.js";
+import { renderAdvisorSection } from "./advisor.js";
+import { clearChildren } from "./dom.js";
 import { initializeHealth as initializeHealthStatus } from "./health.js";
 import { renderFinalEvaluationReport } from "./render_report.js";
 import { renderTwoPhaseWorkspace } from "./render_workspace.js";
@@ -37,12 +39,20 @@ const cardStatus = document.querySelector("#card-status-text");
 const cardStatusDot = document.querySelector("#card-status-dot");
 const runStatus = document.querySelector("#evaluation-run-status");
 const reportLink = document.querySelector("#nav-report-link");
+const advisorNavLink = document.querySelector("#nav-advisor-link");
+const savedAdvisorSection = document.querySelector("#saved-advisor-section");
+const savedAdvisorForm = document.querySelector("#saved-advisor-form");
+const savedEvaluationIdInput = document.querySelector("#saved-evaluation-id");
+const savedAdvisorError = document.querySelector("#saved-advisor-error");
+const savedAdvisorRoot = document.querySelector("#saved-advisor-root");
 const workspace = document.querySelector("#evaluation-workspace");
 const report = document.querySelector("#evaluation-report");
 const reportRoot = document.querySelector("#evaluation-report-root");
 const elapsedLabel = document.querySelector("#evaluation-elapsed");
+const LAST_EVALUATION_STORAGE_KEY = "pitchcheck:last_evaluation_v2";
 let elapsedTimer = null;
 let acknowledgedWarningSignature = null;
+let standaloneAdvisorHandle = null;
 
 const FIELD_INPUTS = {
   idea,
@@ -232,12 +242,70 @@ function setBusy(busy) {
   }
 }
 
+function persistLastEvaluation(response) {
+  if (!isValidEvaluationResponse(response)) return;
+  try {
+    window.localStorage.setItem(LAST_EVALUATION_STORAGE_KEY, JSON.stringify(response));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+function restoreLastEvaluation() {
+  try {
+    const raw = window.localStorage.getItem(LAST_EVALUATION_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (isValidEvaluationResponse(parsed)) {
+      state.evaluation.response = parsed;
+      state.evaluation.lastSuccessfulResponse = parsed;
+      state.evaluation.status = parsed.metadata?.overall_workflow_status || "completed";
+    }
+  } catch {
+    // Ignore malformed or unavailable storage entries.
+  }
+}
+
+function openStandaloneAdvisor(rawEvaluationId) {
+  if (!savedAdvisorRoot) return;
+  const cleaned = String(rawEvaluationId || "").trim();
+  if (!cleaned) {
+    if (savedAdvisorError) {
+      savedAdvisorError.textContent = "Enter a completed evaluation ID to open the Startup Advisor.";
+      savedAdvisorError.hidden = false;
+    }
+    return;
+  }
+  if (savedAdvisorError) {
+    savedAdvisorError.textContent = "";
+    savedAdvisorError.hidden = true;
+  }
+  if (standaloneAdvisorHandle && typeof standaloneAdvisorHandle.deactivate === "function") {
+    standaloneAdvisorHandle.deactivate();
+  }
+  clearChildren(savedAdvisorRoot);
+  standaloneAdvisorHandle = renderAdvisorSection({
+    metadata: { evaluation_id: cleaned },
+  });
+  savedAdvisorRoot.append(standaloneAdvisorHandle.card);
+  standaloneAdvisorHandle.activate();
+}
+
 function render() {
   const evaluation = state.evaluation;
   renderTwoPhaseWorkspace(workspace, evaluation);
   const visibleReport = evaluation.response || evaluation.lastSuccessfulResponse;
   report.hidden = !visibleReport;
   if (reportLink) reportLink.hidden = !visibleReport;
+  if (savedAdvisorSection) {
+    savedAdvisorSection.hidden = Boolean(visibleReport);
+    if (visibleReport && standaloneAdvisorHandle && typeof standaloneAdvisorHandle.deactivate === "function") {
+      standaloneAdvisorHandle.deactivate();
+    }
+  }
+  if (advisorNavLink) {
+    advisorNavLink.setAttribute("href", visibleReport ? "#startup-advisor" : "#saved-advisor-section");
+  }
   renderFinalEvaluationReport(visibleReport, {
     mode: state.health.mode,
     preservedNotice: evaluation.preservedNotice,
@@ -316,6 +384,7 @@ async function submitEvaluation(event) {
       );
     }
     applyEvaluationSuccess(state, response, sequence);
+    persistLastEvaluation(response);
   } catch (error) {
     if (error instanceof ApiError && error.status === 422 && Array.isArray(error.fieldErrors) && error.fieldErrors.length > 0) {
       applyStructuredFieldIssues(error.fieldErrors, { focusFirstBlocking: true });
@@ -372,6 +441,30 @@ for (const [input, maxLength] of [[idea, MAX_IDEA_LENGTH], [geography, MAX_GEOGR
   });
 }
 
+savedAdvisorForm?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  openStandaloneAdvisor(savedEvaluationIdInput?.value || "");
+});
+
+advisorNavLink?.addEventListener("click", () => {
+  const visibleReport = state.evaluation.response || state.evaluation.lastSuccessfulResponse;
+  if (!visibleReport) return;
+  const advisorTab = document.querySelector('#evaluation-nav-wrap button[data-tab-key="advisor"]');
+  if (advisorTab) advisorTab.click();
+});
+
+restoreLastEvaluation();
 updateCharacterCount();
 render();
 initializeHealth();
+
+try {
+  const params = new URLSearchParams(window.location.search);
+  const urlEvalId = (params.get("evaluation_id") || "").trim();
+  if (urlEvalId && !(state.evaluation.response || state.evaluation.lastSuccessfulResponse)) {
+    if (savedEvaluationIdInput) savedEvaluationIdInput.value = urlEvalId;
+    openStandaloneAdvisor(urlEvalId);
+  }
+} catch {
+  // Ignore URL parsing errors.
+}
