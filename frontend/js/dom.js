@@ -239,7 +239,27 @@ export function appendLabeledList(container, label, values, className = "editori
   if (wrap.childElementCount > 1) container.append(wrap);
 }
 
-function appendReferenceChip(row, rawId, label, resolver, anchorPrefix, onJump, kind, seenReferences) {
+function extractDomainLabel(rawUrl) {
+  const safeHref = safeExternalUrl(rawUrl);
+  if (!safeHref) return null;
+  try {
+    return new URL(safeHref).hostname.toLowerCase().replace(/^www\./, "") || null;
+  } catch {
+    return null;
+  }
+}
+
+function appendReferenceChip(
+  row,
+  rawId,
+  label,
+  resolver,
+  anchorPrefix,
+  onJump,
+  kind,
+  seenReferences,
+  { resolveSourceRecord = null, onOpenEvidence = null } = {},
+) {
   const id = typeof rawId === "string" ? rawId.trim() : "";
   if (!id) return;
   const targetId = typeof resolver === "function" ? resolver(id) : id;
@@ -253,6 +273,25 @@ function appendReferenceChip(row, rawId, label, resolver, anchorPrefix, onJump, 
   const referenceKey = `${kind}:${targetId}`;
   if (seenReferences.has(referenceKey)) return;
   seenReferences.add(referenceKey);
+
+  if (kind === "source" && typeof onOpenEvidence === "function") {
+    const record = typeof resolveSourceRecord === "function" ? resolveSourceRecord(targetId) || resolveSourceRecord(id) : null;
+    const domain = extractDomainLabel(record?.url);
+    const fallbackNum = seenReferences.size;
+    const displayLabel = domain || record?.publisher || record?.title || `Source ${fallbackNum} ↗`;
+    const btn = el("button", "pc-citation-pill");
+    btn.type = "button";
+    safeSetAttr(btn, "data-source-id", targetId);
+    btn.title = record?.title ? `${displayLabel} — ${record.title}` : `Inspect evidence source ${targetId}`;
+    btn.append(el("span", "pc-citation-pill-domain", displayLabel));
+    safeAddListener(btn, "click", (evt) => {
+      evt.preventDefault();
+      onOpenEvidence(record, targetId);
+    });
+    row.append(btn);
+    return;
+  }
+
   const chip = el("a", "source-ref-chip", label || id);
   chip.href = `#${anchorPrefix}${encodeURIComponent(targetId)}`;
   chip.title = kind === "claim" ? `Jump to evidence claim ${id}` : `Jump to evidence source ${id}`;
@@ -266,6 +305,8 @@ export function appendEvidenceRefs(container, refs, {
   onJump = null,
   resolveSourceId = null,
   resolveClaimId = null,
+  resolveSourceRecord = null,
+  onOpenEvidence = null,
 } = {}) {
   const isStrategicRef = refs && typeof refs === "object" && !Array.isArray(refs);
   if ((!Array.isArray(refs) || refs.length === 0) && !isStrategicRef) return;
@@ -276,12 +317,13 @@ export function appendEvidenceRefs(container, refs, {
   ].some((ids) => Array.isArray(ids) && ids.length > 0)) return;
   const row = el("div", "agent3-citation-chips");
   const seenReferences = new Set();
+  const drawerOpts = { resolveSourceRecord, onOpenEvidence };
   if (isStrategicRef) {
     for (const id of Array.isArray(refs.canonical_source_ids) ? refs.canonical_source_ids : []) {
-      appendReferenceChip(row, id, `Source ${id}`, resolveSourceId, anchorPrefix, onJump, "source", seenReferences);
+      appendReferenceChip(row, id, `Source ${id}`, resolveSourceId, anchorPrefix, onJump, "source", seenReferences, drawerOpts);
     }
     for (const id of Array.isArray(refs.original_source_ids) ? refs.original_source_ids : []) {
-      appendReferenceChip(row, id, `Original ${id}`, resolveSourceId, anchorPrefix, onJump, "source", seenReferences);
+      appendReferenceChip(row, id, `Original ${id}`, resolveSourceId, anchorPrefix, onJump, "source", seenReferences, drawerOpts);
     }
     for (const id of Array.isArray(refs.claim_ids) ? refs.claim_ids : []) {
       appendReferenceChip(row, id, `Claim ${id}`, resolveClaimId, claimAnchorPrefix, onJump, "claim", seenReferences);
@@ -289,13 +331,13 @@ export function appendEvidenceRefs(container, refs, {
   } else {
     for (const ref of refs) {
       if (typeof ref === "string" && ref.trim()) {
-        appendReferenceChip(row, ref, ref.trim(), resolveSourceId, anchorPrefix, onJump, "source", seenReferences);
+        appendReferenceChip(row, ref, ref.trim(), resolveSourceId, anchorPrefix, onJump, "source", seenReferences, drawerOpts);
         continue;
       }
       if (ref && typeof ref === "object") {
         const targetId = ref.canonical_source_id || ref.source_id || "";
         if (targetId) {
-          appendReferenceChip(row, targetId, targetId, resolveSourceId, anchorPrefix, onJump, "source", seenReferences);
+          appendReferenceChip(row, targetId, targetId, resolveSourceId, anchorPrefix, onJump, "source", seenReferences, drawerOpts);
         }
         if (ref.url) {
           row.append(createExternalLink(ref.url, ref.title || ref.url, "source-url"));

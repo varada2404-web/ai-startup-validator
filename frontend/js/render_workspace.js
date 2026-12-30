@@ -23,28 +23,48 @@ function stepVisualClass(status) {
   return "step-pending";
 }
 
-function summarizeAgentDetail(agentDef, evalState, record) {
+const PLAIN_SUCCESS_SUMMARIES = Object.freeze({
+  agent1: "Mapped concept framing, customer assumptions, and initial web signals.",
+  agent2: "Analyzed market sizing, demand benchmarks, and regional scope.",
+  agent3: "Identified competitive alternatives, positioning, and market gaps.",
+  swot_risk: "Evaluated strategic strengths, weaknesses, and prioritized risks.",
+  mvp_recommendation: "Defined MVP scope, core features, and validation experiments.",
+  gtm_strategy: "Structured market-entry channels, positioning, and pricing hypotheses.",
+});
+
+function summarizeAgentDetail(agentDef, status, evalState, record) {
   if (evalState.isRunning) {
-    return "Part of this parallel phase; individual progress is not streamed by the API.";
+    return "In progress — results will appear once the evaluation completes.";
   }
   if (evalState.cancelled && !evalState.response) {
-    return "Evaluation cancelled in the browser before results returned.";
+    return "Evaluation cancelled before results returned.";
   }
-  if (record) {
-    const bits = [];
-    if (record.availability) bits.push(`Coverage: ${statusDisplayLabel(record.availability)}`);
-    if (typeof record.timing_ms === "number") bits.push(`${Math.round(record.timing_ms)} ms`);
-    if (typeof record.attempts === "number" && record.attempts > 1) {
-      bits.push(`${record.attempts} attempts`);
+  if (status === "failed") {
+    if (Array.isArray(record?.errors) && record.errors.length > 0) {
+      return formatErrorMessage(record.errors[0]);
     }
-    if (Array.isArray(record.errors) && record.errors.length > 0) {
-      bits.push(...record.errors.map(formatErrorMessage));
-    } else if (Array.isArray(record.limitations) && record.limitations.length > 0) {
-      bits.push(record.limitations[0]);
+    return "Unable to complete this step; see Diagnostics for details.";
+  }
+  if (status === "partial" || status === "insufficient_evidence") {
+    if (Array.isArray(record?.limitations) && record.limitations.length > 0) {
+      return record.limitations[0];
     }
-    if (bits.length > 0) return bits.join(" · ");
+    return "Completed with partial coverage; open this section for details.";
+  }
+  if (status === "succeeded" || status === "completed") {
+    return PLAIN_SUCCESS_SUMMARIES[agentDef.key] || agentDef.defaultDetail;
   }
   return agentDef.defaultDetail;
+}
+
+function resolveAgentCardStatus(agentDef, evalState, record, phaseStatus) {
+  if (record?.status) return record.status;
+  const fromState = evalState.agents?.[agentDef.key];
+  if (fromState && fromState !== "waiting") return fromState;
+  if (evalState.response && (phaseStatus === "succeeded" || phaseStatus === "completed")) {
+    return "succeeded";
+  }
+  return fromState || "waiting";
 }
 
 function buildAgentCard(agentDef, status, evalState, record) {
@@ -52,16 +72,15 @@ function buildAgentCard(agentDef, status, evalState, record) {
   card.id = `agent-card-${agentDef.key}`;
 
   const top = el("div", "tp-agent-card-top");
-  top.append(el("span", "tp-agent-num", agentDef.number));
+  top.append(el("h3", "tp-agent-title", agentDef.title));
 
   const pill = el("span", `pill-tag pill-${statusBadgeVariant(status)}`, statusDisplayLabel(status));
   pill.id = `agent-status-${agentDef.key}`;
   top.append(pill);
 
   card.append(top);
-  card.append(el("h3", "tp-agent-title", agentDef.title));
 
-  const detail = el("p", "tp-agent-detail", summarizeAgentDetail(agentDef, evalState, record));
+  const detail = el("p", "tp-agent-detail", summarizeAgentDetail(agentDef, status, evalState, record));
   detail.id = `agent-detail-${agentDef.key}`;
   card.append(detail);
 
@@ -96,8 +115,8 @@ export function renderTwoPhaseWorkspace(container, evalState) {
 
   const p1Grid = el("div", "tp-phase-grid");
   for (const agentDef of PHASE1_AGENTS) {
-    const status = response ? evalState.agents?.[agentDef.key] || "waiting" : "waiting";
     const record = findAgentRecord(response, agentDef.key);
+    const status = response ? resolveAgentCardStatus(agentDef, evalState, record, p1Status) : "waiting";
     p1Grid.append(buildAgentCard(agentDef, status, evalState, record));
   }
   phase1Group.append(p1Grid);
@@ -153,8 +172,8 @@ export function renderTwoPhaseWorkspace(container, evalState) {
 
   const p2Grid = el("div", "tp-phase-grid");
   for (const agentDef of PHASE2_AGENTS) {
-    const status = response ? evalState.agents?.[agentDef.key] || "waiting" : "waiting";
     const record = findAgentRecord(response, agentDef.key);
+    const status = response ? resolveAgentCardStatus(agentDef, evalState, record, p2Status) : "waiting";
     p2Grid.append(buildAgentCard(agentDef, status, evalState, record));
   }
   phase2Group.append(p2Grid);

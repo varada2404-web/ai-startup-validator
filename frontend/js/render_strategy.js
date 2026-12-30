@@ -18,30 +18,41 @@ import {
   createEpistemicBadge,
   el,
   formatLabel,
-  statusBadgeVariant,
   statusDisplayLabel,
 } from "./dom.js";
+import {
+  renderAccordion,
+  renderAgentHeader,
+  renderAgentSummary,
+  renderRiskMatrix,
+} from "./ui_components.js";
 
-function createStrategyShell(id, kicker, title, status, availability, analysisStatus, subtitle, confidence) {
+function createStrategyShell(
+  id,
+  agentNumber,
+  phase,
+  title,
+  status,
+  availability,
+  analysisStatus,
+  subtitle,
+  confidence,
+) {
   const card = el("section", "report-section-card");
   card.id = id;
-
-  const header = el("div", "report-section-header");
-  const titleWrap = el("div", "report-section-title-wrap");
-  titleWrap.append(el("span", "tp-phase-kicker", kicker));
-  titleWrap.append(el("h3", "report-section-title", title));
-  if (subtitle) titleWrap.append(el("p", "tp-section-lead", subtitle));
-
-  const badges = el("div", "tp-badge-row");
-  if (status) badges.append(createBadge(`Execution: ${statusDisplayLabel(status)}`, statusBadgeVariant(status)));
-  if (availability) badges.append(createBadge(`Output: ${statusDisplayLabel(availability)}`, statusBadgeVariant(availability)));
-  if (analysisStatus && analysisStatus !== availability) {
-    badges.append(createBadge(`Analysis: ${statusDisplayLabel(analysisStatus)}`, statusBadgeVariant(analysisStatus)));
-  }
-  if (confidence) badges.append(createBadge(`Confidence: ${formatLabel(confidence)}`, "model"));
-
-  header.append(titleWrap, badges);
-  card.append(header);
+  card.append(
+    renderAgentHeader({
+      agentNumber,
+      phase,
+      title,
+      status,
+      availability,
+      analysisStatus,
+      confidence,
+      subtitle,
+      icon: agentNumber,
+    }),
+  );
   return card;
 }
 
@@ -186,7 +197,8 @@ export function renderSwotRiskSection(swot, { onJumpToEvidence = null, evidenceO
   const refs = groundingOptions(onJumpToEvidence, evidenceOptions);
   const card = createStrategyShell(
     "agent-swot-risk",
-    "AGENT 04 · PHASE 2 STRATEGY",
+    "04",
+    "PHASE 2 STRATEGY",
     "SWOT & Risk Assessment",
     s.execution_status,
     s.availability,
@@ -195,13 +207,28 @@ export function renderSwotRiskSection(swot, { onJumpToEvidence = null, evidenceO
     s.agent_confidence,
   );
 
-  appendCoverageAlert(card, "SWOT & Risk coverage", s.availability, s.limitations, s.missing_information, s.analysis_status);
+  const allCategorizedRisks = RISK_CATEGORY_DEFS.flatMap(([fieldKey]) =>
+    Array.isArray(s[fieldKey]) ? s[fieldKey] : [],
+  );
+  const topRisk =
+    (Array.isArray(s.prioritized_risks) && s.prioritized_risks[0]) || allCategorizedRisks[0] || null;
+  const swotSummary = renderAgentSummary({
+    kicker: "Agent 04 · SWOT & Risk Snapshot",
+    headline: topRisk?.title
+      ? `Top Recorded Risk: ${topRisk.title}${topRisk.severity ? ` (${formatLabel(topRisk.severity)})` : ""}`
+      : s.summary || "SWOT and risk assessment summary.",
+    body: topRisk?.title && s.summary ? s.summary : "",
+    kpis: [
+      { label: "Strengths", value: String(Array.isArray(s.strengths) ? s.strengths.length : 0) },
+      { label: "Weaknesses", value: String(Array.isArray(s.weaknesses) ? s.weaknesses.length : 0) },
+      { label: "Opportunities", value: String(Array.isArray(s.opportunities) ? s.opportunities.length : 0) },
+      { label: "Threats", value: String(Array.isArray(s.threats) ? s.threats.length : 0) },
+      { label: "Total Risks", value: String(allCategorizedRisks.length) },
+    ],
+  });
+  if (swotSummary) card.append(swotSummary);
 
-  if (s.summary) {
-    const sumBox = el("div", "tp-callout tp-callout-info");
-    sumBox.append(el("p", "", s.summary));
-    card.append(sumBox);
-  }
+  appendCoverageAlert(card, "SWOT & Risk coverage", s.availability, s.limitations, s.missing_information, s.analysis_status);
 
   // Four-Quadrant SWOT Grid
   const swotSub = el("div", "tp-subsection");
@@ -216,9 +243,17 @@ export function renderSwotRiskSection(swot, { onJumpToEvidence = null, evidenceO
   swotSub.append(quads);
   card.append(swotSub);
 
-  // Five Risk Categories
-  const riskSub = el("div", "tp-subsection");
-  riskSub.append(el("h4", "tp-subsection-title", "Categorized Risk Registers"));
+  // Risk Priority Matrix (only when risks have explicit Impact & Likelihood coordinates)
+  const riskMatrix = renderRiskMatrix(
+    allCategorizedRisks.length > 0 ? allCategorizedRisks : s.prioritized_risks || [],
+  );
+  if (riskMatrix) card.append(riskMatrix);
+
+  // Five Risk Categories (Progressive Disclosure Accordion)
+  const { details: riskDetails, body: riskBody } = renderAccordion("Categorized Risk Registers", {
+    count: allCategorizedRisks.length,
+    open: true,
+  });
   const riskGrid = el("div", "tp-grid-two");
   for (const [fieldKey, categoryTitle] of RISK_CATEGORY_DEFS) {
     const items = Array.isArray(s[fieldKey]) ? s[fieldKey] : [];
@@ -263,8 +298,8 @@ export function renderSwotRiskSection(swot, { onJumpToEvidence = null, evidenceO
     }
     riskGrid.append(catBox);
   }
-  riskSub.append(riskGrid);
-  card.append(riskSub);
+  riskBody.append(riskGrid);
+  card.append(riskDetails);
 
   // Prioritized Risks Table
   if (Array.isArray(s.prioritized_risks) && s.prioritized_risks.length > 0) {
@@ -357,7 +392,8 @@ export function renderMvpSection(mvp, { onJumpToEvidence = null, evidenceOptions
   const refs = groundingOptions(onJumpToEvidence, evidenceOptions);
   const card = createStrategyShell(
     "agent-mvp-strategy",
-    "AGENT 05 · PHASE 2 STRATEGY",
+    "05",
+    "PHASE 2 STRATEGY",
     "MVP Recommendations & Roadmap",
     m.execution_status,
     m.availability,
@@ -366,13 +402,21 @@ export function renderMvpSection(mvp, { onJumpToEvidence = null, evidenceOptions
     m.agent_confidence,
   );
 
-  appendCoverageAlert(card, "MVP recommendation coverage", m.availability, m.limitations, m.missing_information, m.analysis_status);
+  const mvpFeatures = Array.isArray(m.core_features) ? m.core_features : [];
+  const mvpSummary = renderAgentSummary({
+    kicker: "Agent 05 · Recommended MVP Direction",
+    headline: m.mvp_scope?.mvp_objective || m.problem_solution?.proposed_solution || m.summary || "",
+    body: m.summary && m.mvp_scope?.mvp_objective ? m.summary : "",
+    kpis: [
+      { label: "Must Have", value: String(mvpFeatures.filter((f) => f?.priority === "must_have").length) },
+      { label: "Should Have", value: String(mvpFeatures.filter((f) => f?.priority === "should_have").length) },
+      { label: "Could Have", value: String(mvpFeatures.filter((f) => f?.priority === "could_have").length) },
+      { label: "Deferred", value: String(mvpFeatures.filter((f) => f?.priority === "deferred").length) },
+    ],
+  });
+  if (mvpSummary) card.append(mvpSummary);
 
-  if (m.summary) {
-    const sumBox = el("div", "tp-callout tp-callout-info");
-    sumBox.append(el("p", "", m.summary));
-    card.append(sumBox);
-  }
+  appendCoverageAlert(card, "MVP recommendation coverage", m.availability, m.limitations, m.missing_information, m.analysis_status);
 
   // Problem/Solution + Early Adopters
   if (m.problem_solution || m.early_adopter_profile) {
@@ -631,7 +675,8 @@ export function renderGtmSection(gtm, { onJumpToEvidence = null, evidenceOptions
   const refs = groundingOptions(onJumpToEvidence, evidenceOptions);
   const card = createStrategyShell(
     "agent-gtm-strategy",
-    "AGENT 06 · PHASE 2 STRATEGY",
+    "06",
+    "PHASE 2 STRATEGY",
     "Go-to-Market Strategy",
     g.execution_status,
     g.availability,
@@ -640,13 +685,20 @@ export function renderGtmSection(gtm, { onJumpToEvidence = null, evidenceOptions
     g.agent_confidence,
   );
 
-  appendCoverageAlert(card, "Go-to-Market coverage", g.availability, g.limitations, g.missing_information, g.analysis_status);
+  const gtmSummary = renderAgentSummary({
+    kicker: "Agent 06 · Primary Market-Entry Strategy",
+    headline: g.market_entry_strategy?.recommended_initial_market || g.summary || "",
+    body: g.summary && g.market_entry_strategy?.recommended_initial_market ? g.summary : "",
+    kpis: [
+      { label: "Launch Geography", value: g.market_entry_strategy?.launch_geography || "Unspecified" },
+      { label: "Initial Segment", value: g.market_entry_strategy?.initial_customer_segment || "Unspecified" },
+      { label: "Channels", value: String(Array.isArray(g.acquisition_channels) ? g.acquisition_channels.length : 0) },
+      { label: "Pricing Options", value: String(Array.isArray(g.pricing_monetization) ? g.pricing_monetization.length : 0) },
+    ],
+  });
+  if (gtmSummary) card.append(gtmSummary);
 
-  if (g.summary) {
-    const sumBox = el("div", "tp-callout tp-callout-info");
-    sumBox.append(el("p", "", g.summary));
-    card.append(sumBox);
-  }
+  appendCoverageAlert(card, "Go-to-Market coverage", g.availability, g.limitations, g.missing_information, g.analysis_status);
 
   // Market Entry & Positioning
   if (g.market_entry_strategy || g.positioning_messaging) {

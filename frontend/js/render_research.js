@@ -27,31 +27,41 @@ import {
   statusDisplayLabel,
 } from "./dom.js";
 import { explainUnavailableMarketSize } from "./render_orchestration.js";
+import {
+  renderAccordion,
+  renderAgentHeader,
+  renderAgentSummary,
+  renderMarketChart,
+} from "./ui_components.js";
 
-function createSectionShell(id, numberLabel, title, status, availability, subtitle) {
+function researchRefOptions(onJumpToEvidence, evidenceOptions = {}) {
+  return { ...evidenceOptions, onJump: onJumpToEvidence };
+}
+
+function createSectionShell(
+  id,
+  agentNumber,
+  phase,
+  title,
+  status,
+  availability,
+  subtitle,
+  { confidence = null, icon = "" } = {},
+) {
   const card = el("section", "report-section-card");
   card.id = id;
-
-  const header = el("div", "report-section-header");
-  const titleWrap = el("div", "report-section-title-wrap");
-  titleWrap.append(el("span", "tp-phase-kicker", numberLabel));
-  titleWrap.append(el("h3", "report-section-title", title));
-  if (subtitle) titleWrap.append(el("p", "tp-section-lead", subtitle));
-
-  const badges = el("div", "tp-badge-row");
-  if (status) {
-    badges.append(
-      createBadge(`Execution: ${statusDisplayLabel(status)}`, statusBadgeVariant(status)),
-    );
-  }
-  if (availability) {
-    badges.append(
-      createBadge(`Output: ${statusDisplayLabel(availability)}`, statusBadgeVariant(availability)),
-    );
-  }
-
-  header.append(titleWrap, badges);
-  card.append(header);
+  card.append(
+    renderAgentHeader({
+      agentNumber,
+      phase,
+      title,
+      status,
+      availability,
+      confidence,
+      subtitle,
+      icon,
+    }),
+  );
   return card;
 }
 
@@ -75,76 +85,214 @@ function appendUnavailableBanner(card, label, availability, limitations = []) {
 }
 
 // ===========================================================================
-// 01 — STARTUP IDEA RESEARCH
+// 01 — CONCEPT BRIEF (STARTUP IDEA RESEARCH)
 // ===========================================================================
-export function renderIdeaResearchSection(ideaResearch, metadata, { onJumpToEvidence = null } = {}) {
+const SIGNAL_CATEGORY_LABELS = Object.freeze({
+  market_research: "Market",
+  competitor_research: "Competitors",
+  customer_pain_points: "Pain Points",
+  pricing_and_business_models: "Pricing",
+  industry_trends: "Industry Trends",
+});
+
+function parseAndSanitizeFinding(raw) {
+  let text = String(raw || "");
+  let categoryKey = "general";
+
+  const catMatch = text.match(/^\s*\[([a-z0-9_ -]+)\]\s*/i);
+  if (catMatch) {
+    categoryKey = catMatch[1].trim().toLowerCase().replace(/\s+/g, "_");
+    text = text.slice(catMatch[0].length);
+  }
+
+  // Strip trailing internal IDs such as (ev_123), (csrc_abc), (SRC001)
+  text = text.replace(/\s*\((?:ev|src|csrc|clm)_[a-zA-Z0-9_-]+\)\s*/gi, " ");
+  // Strip markdown headings, table separator rows, pipes, and emphasis markers
+  text = text
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/\|?[-:]{3,}\|?/g, " ")
+    .replace(/\|+/g, " · ")
+    .replace(/[*_`~]+/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s*·\s*(?:·\s*)+/g, " · ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (text.length > 260) {
+    text = `${text.slice(0, 257).trimEnd()}…`;
+  }
+
+  const label =
+    SIGNAL_CATEGORY_LABELS[categoryKey] ||
+    CATEGORY_LABELS[categoryKey] ||
+    (categoryKey === "general" ? "Key Signals" : formatLabel(categoryKey));
+
+  return { categoryKey, label, text };
+}
+
+export function renderIdeaResearchSection(
+  ideaResearch,
+  metadata,
+  { onJumpToEvidence = null, evidenceOptions = {} } = {},
+) {
   const section = ideaResearch || {};
+  const refs = researchRefOptions(onJumpToEvidence, evidenceOptions);
   const card = createSectionShell(
     "agent-idea-research",
-    "AGENT 01 · PHASE 1 RESEARCH",
-    "Startup Idea Research",
+    "",
+    "CONCEPT BRIEF",
+    "Concept Brief & Discovery",
     section.execution_status,
     section.availability,
-    "Separates LLM-interpreted problem framing and unverified assumptions from retrieved public web sources.",
+    "Clarifies the problem, solution, target customers, open assumptions, and initial web research signals.",
+    { icon: "CB" },
   );
+
+  const rawFindings = Array.isArray(section.research_findings) ? section.research_findings : [];
+  const cleanedFindings = rawFindings
+    .map(parseAndSanitizeFinding)
+    .filter((item) => item.text.length > 0);
+
+  const briefForSummary = section.interpreted_idea;
+  const ideaSummary = renderAgentSummary({
+    kicker: "Concept Summary",
+    headline: briefForSummary?.solution || briefForSummary?.problem || "",
+    body: cleanedFindings[0]?.text || briefForSummary?.problem || "",
+    kpis: [
+      { label: "Industry", value: briefForSummary?.industry || "Unspecified" },
+      { label: "Geography", value: briefForSummary?.target_geography || "Unspecified" },
+      { label: "Research Signals", value: String(cleanedFindings.length) },
+      {
+        label: "Verified Sources",
+        value: String(Array.isArray(section.canonical_source_ids) ? section.canonical_source_ids.length : 0),
+      },
+    ],
+  });
+  if (ideaSummary) card.append(ideaSummary);
 
   appendUnavailableBanner(
     card,
-    "Idea research coverage",
+    "Concept brief coverage",
     section.availability,
     section.coverage_and_limitations,
   );
 
-  // Interpreted Idea (explicitly marked as LLM Interpretation, not verified fact)
+  // Concept Framing (3-column metadata grid + Problem/Solution callouts + Customer Segment pills)
   const brief = section.interpreted_idea;
   if (brief) {
     const sub = el("div", "tp-subsection");
     const headRow = el("div", "tp-badge-row");
-    headRow.append(el("h4", "tp-subsection-title", "Interpreted Startup Brief"));
+    headRow.append(el("h4", "tp-subsection-title", "Concept Framing"));
     headRow.append(createEpistemicBadge("inference"));
     sub.append(headRow);
 
-    const grid = el("div", "tp-grid-two");
+    const metaGrid = el("div", "pc-meta-grid-3");
+    for (const [label, val] of [
+      ["Industry", brief.industry || "Not specified"],
+      ["Geography", brief.target_geography || "Not specified"],
+      ["Business Model", brief.business_model || "Not specified"],
+    ]) {
+      const tile = el("div", "pc-meta-tile");
+      tile.append(el("span", "pc-meta-tile-label", label));
+      tile.append(el("span", "pc-meta-tile-value", val));
+      metaGrid.append(tile);
+    }
+    sub.append(metaGrid);
 
-    const coreCard = el("div", "tp-subcard");
-    coreCard.append(el("h4", "", "Concept Framing (Model Interpretation)"));
-    appendField(coreCard, "Target Industry", brief.industry);
-    appendField(coreCard, "Business Model", brief.business_model);
-    appendField(coreCard, "Target Geography", brief.target_geography);
-    appendField(coreCard, "Interpreted Problem", brief.problem);
-    appendField(coreCard, "Proposed Solution", brief.solution);
+    if (brief.problem || brief.solution) {
+      const pair = el("div", "pc-callout-pair");
+      const probBox = el("div", "pc-brief-callout pc-brief-callout--problem");
+      probBox.append(el("h5", "pc-brief-callout-title", "The Problem"));
+      probBox.append(
+        el("p", "pc-brief-callout-body", brief.problem || "No problem statement recorded."),
+      );
+      const solBox = el("div", "pc-brief-callout pc-brief-callout--solution");
+      solBox.append(el("h5", "pc-brief-callout-title", "Proposed Solution"));
+      solBox.append(
+        el("p", "pc-brief-callout-body", brief.solution || "No solution framing recorded."),
+      );
+      pair.append(probBox, solBox);
+      sub.append(pair);
+    }
+
     if (Array.isArray(brief.target_customers) && brief.target_customers.length > 0) {
-      appendLabeledList(coreCard, "Target Customer Segments", brief.target_customers);
+      const segWrap = el("div", "pc-segment-wrap");
+      segWrap.append(el("span", "pc-meta-tile-label", "Target Customer Segments"));
+      const chips = el("div", "pc-segment-chips");
+      for (const seg of brief.target_customers) {
+        if (typeof seg === "string" && seg.trim()) {
+          chips.append(el("span", "pc-segment-chip", seg.trim()));
+        }
+      }
+      if (chips.childElementCount > 0) {
+        segWrap.append(chips);
+        sub.append(segWrap);
+      }
     }
-    grid.append(coreCard);
 
-    const gapCard = el("div", "tp-subcard");
-    const gapTop = el("div", "tp-badge-row");
-    gapTop.append(el("h4", "", "Assumptions & Information Gaps"));
-    gapTop.append(createEpistemicBadge("assumption_or_hypothesis"));
-    gapCard.append(gapTop);
-
-    if (Array.isArray(brief.assumptions) && brief.assumptions.length > 0) {
-      appendLabeledList(gapCard, "Unverified Assumptions", brief.assumptions);
-    } else {
-      gapCard.append(el("p", "empty-note", "No explicit assumptions recorded."));
-    }
-    if (Array.isArray(brief.missing_information) && brief.missing_information.length > 0) {
-      appendLabeledList(gapCard, "Missing Information", brief.missing_information);
-    }
-    grid.append(gapCard);
-
-    sub.append(grid);
     card.append(sub);
+
+    // Assumptions & Information Gaps (2-column soft cards with subtle status dots)
+    const gapSub = el("div", "tp-subsection");
+    gapSub.append(el("h4", "tp-subsection-title", "Assumptions & Information Gaps"));
+    const gapGrid = el("div", "tp-grid-two");
+
+    const assumCard = el("div", "tp-subcard");
+    const assumHead = el("div", "pc-gap-card-head");
+    assumHead.append(el("span", "pc-dot-amber"), el("h5", "pc-gap-card-title", "Unverified Assumptions"));
+    assumCard.append(assumHead);
+    if (Array.isArray(brief.assumptions) && brief.assumptions.length > 0) {
+      appendList(assumCard, brief.assumptions, "pc-soft-list");
+    } else {
+      assumCard.append(el("p", "empty-note", "No unverified assumptions recorded."));
+    }
+
+    const missCard = el("div", "tp-subcard");
+    const missHead = el("div", "pc-gap-card-head");
+    missHead.append(el("span", "pc-dot-slate"), el("h5", "pc-gap-card-title", "Missing Information"));
+    missCard.append(missHead);
+    if (Array.isArray(brief.missing_information) && brief.missing_information.length > 0) {
+      appendList(missCard, brief.missing_information, "pc-soft-list");
+    } else {
+      missCard.append(el("p", "empty-note", "No critical information gaps flagged."));
+    }
+
+    gapGrid.append(assumCard, missCard);
+    gapSub.append(gapGrid);
+    card.append(gapSub);
   } else {
     card.append(el("p", "empty-note", "Structured startup brief is unavailable for this run."));
   }
 
-  // Research Plan (preserved from raw_output.research_plan when available)
+  // Cleaned Research Signals in Collapsed Accordion (grouped by category)
+  if (cleanedFindings.length > 0) {
+    const { details: sigDetails, body: sigBody } = renderAccordion("View Research Signals", {
+      count: cleanedFindings.length,
+      open: false,
+    });
+    const grouped = new Map();
+    for (const item of cleanedFindings) {
+      if (!grouped.has(item.label)) grouped.set(item.label, []);
+      grouped.get(item.label).push(item.text);
+    }
+    for (const [catLabel, items] of grouped.entries()) {
+      const grp = el("div", "pc-signal-group");
+      grp.append(el("p", "pc-signal-group-label", catLabel));
+      appendList(grp, items, "pc-soft-list");
+      sigBody.append(grp);
+    }
+    card.append(sigDetails);
+  } else {
+    card.append(el("p", "empty-note", "No retrieved web research signals recorded."));
+  }
+
+  // Research Plan (collapsed accordion)
   const plan = section.raw_output?.research_plan;
   if (plan && Array.isArray(plan.queries) && plan.queries.length > 0) {
-    const sub = el("div", "tp-subsection");
-    sub.append(el("h4", "tp-subsection-title", "Research Plan & Questions"));
+    const { details, body } = renderAccordion("Research Plan & Search Queries", {
+      count: plan.queries.length,
+      open: false,
+    });
     const byCategory = new Map();
     for (const q of plan.queries) {
       const cat = q.category || "market_research";
@@ -165,26 +313,14 @@ export function renderIdeaResearchSection(ideaResearch, metadata, { onJumpToEvid
       catCard.append(ul);
       grid.append(catCard);
     }
-    sub.append(grid);
+    body.append(grid);
     if (Array.isArray(plan.research_gaps) && plan.research_gaps.length > 0) {
-      appendLabeledList(sub, "Planned Research Gaps", plan.research_gaps);
+      appendLabeledList(body, "Planned Research Gaps", plan.research_gaps);
     }
-    card.append(sub);
+    card.append(details);
   }
 
-  // External Research Findings & Coverage
-  const findingsSub = el("div", "tp-subsection");
-  const fHead = el("div", "tp-badge-row");
-  fHead.append(el("h4", "tp-subsection-title", "Retrieved Research Findings & Coverage"));
-  fHead.append(createEpistemicBadge("source_attributed"));
-  findingsSub.append(fHead);
-
-  if (Array.isArray(section.research_findings) && section.research_findings.length > 0) {
-    appendList(findingsSub, section.research_findings);
-  } else {
-    findingsSub.append(el("p", "empty-note", "No retrieved web research findings recorded."));
-  }
-
+  // Coverage notes & Readable Attributed Sources
   if (Array.isArray(section.uncovered_categories) && section.uncovered_categories.length > 0) {
     const uncRow = el("div", "tp-callout tp-callout-warn");
     uncRow.append(
@@ -196,30 +332,40 @@ export function renderIdeaResearchSection(ideaResearch, metadata, { onJumpToEvid
           .join(", ")}`,
       ),
     );
-    findingsSub.append(uncRow);
+    card.append(uncRow);
   }
 
   if (Array.isArray(section.coverage_and_limitations) && section.coverage_and_limitations.length > 0) {
-    appendLabeledList(findingsSub, "Coverage & Limitations", section.coverage_and_limitations);
+    const { details: limDetails, body: limBody } = renderAccordion("Coverage & Limitations", {
+      count: section.coverage_and_limitations.length,
+      open: false,
+    });
+    appendList(limBody, section.coverage_and_limitations, "pc-soft-list");
+    card.append(limDetails);
   }
 
   if (Array.isArray(section.canonical_source_ids) && section.canonical_source_ids.length > 0) {
-    const refsWrap = el("div", "agent3-labeled-list");
-    refsWrap.append(el("p", "orchestration-field-label", "Attributed Canonical Sources"));
-    appendEvidenceRefs(refsWrap, section.canonical_source_ids, { onJump: onJumpToEvidence });
-    findingsSub.append(refsWrap);
+    const refsWrap = el("div", "tp-subsection");
+    refsWrap.append(el("p", "orchestration-field-label", "Attributed Sources"));
+    appendEvidenceRefs(refsWrap, section.canonical_source_ids, refs);
+    card.append(refsWrap);
   } else if (metadata?.overall_workflow_status) {
-    findingsSub.append(el("p", "empty-note", "No canonical source IDs attributed to Idea Research."));
+    card.append(el("p", "empty-note", "No canonical sources attributed to Concept Brief."));
   }
 
-  card.append(findingsSub);
   return card;
 }
 
 // ===========================================================================
 // 02 — MARKET ASSESSMENT
 // ===========================================================================
-function renderSizeEstimateCard(label, estimate, fallbackCurrency, marketReport, { onJumpToEvidence = null } = {}) {
+function renderSizeEstimateCard(
+  label,
+  estimate,
+  fallbackCurrency,
+  marketReport,
+  { onJumpToEvidence = null, evidenceOptions = {} } = {},
+) {
   const card = el("article", "tp-subcard");
   const top = el("div", "tp-badge-row");
   top.append(el("h4", "", label));
@@ -260,30 +406,49 @@ function renderSizeEstimateCard(label, estimate, fallbackCurrency, marketReport,
   }
 
   if (Array.isArray(estimate?.source_ids) && estimate.source_ids.length > 0) {
-    appendEvidenceRefs(card, estimate.source_ids, { onJump: onJumpToEvidence });
+    appendEvidenceRefs(card, estimate.source_ids, researchRefOptions(onJumpToEvidence, evidenceOptions));
   }
   return card;
 }
 
-export function renderMarketAssessmentSection(market, { onJumpToEvidence = null } = {}) {
+export function renderMarketAssessmentSection(
+  market,
+  { onJumpToEvidence = null, evidenceOptions = {} } = {},
+) {
   const section = market || {};
+  const refs = researchRefOptions(onJumpToEvidence, evidenceOptions);
+  const currency = section.market_size_currency || "USD";
   const card = createSectionShell(
     "agent-market-analysis",
-    "AGENT 02 · PHASE 1 RESEARCH",
+    "02",
+    "PHASE 1 RESEARCH",
     "Market Analysis & Sizing",
     section.execution_status,
     section.availability,
     "Investigates market structure, deterministic TAM/SAM/SOM calculations, growth/CAGR signals, demand, pain points, and discrepancies.",
+    { confidence: section.agent_confidence, icon: "02" },
   );
 
-  if (section.agent_confidence) {
-    const confRow = el("div", "tp-badge-row");
-    confRow.append(createBadge(`Agent Confidence: ${formatLabel(section.agent_confidence)}`, "model"));
-    if (section.market_size_currency) {
-      confRow.append(createBadge(`Currency: ${section.market_size_currency}`, "neutral"));
-    }
-    card.append(confRow);
-  }
+  const tamText = formatMarketSizeValue(section.tam, currency) || "Unavailable";
+  const samText = formatMarketSizeValue(section.sam, currency) || "Unavailable";
+  const somText = formatMarketSizeValue(section.som, currency) || "Unavailable";
+  const marketSummary = renderAgentSummary({
+    kicker: "Agent 02 · Market Sizing Snapshot",
+    headline:
+      tamText !== "Unavailable"
+        ? `Estimated TAM: ${tamText}${section.tam?.geography ? ` (${section.tam.geography})` : ""}`
+        : "TAM sizing could not be established from verified quantitative sources.",
+    body: section.market_definition
+      ? `${section.market_definition.industry || ""}${section.market_definition.sub_industry ? ` · ${section.market_definition.sub_industry}` : ""}${section.market_definition.target_geography ? ` — ${section.market_definition.target_geography}` : ""}`.trim()
+      : "",
+    kpis: [
+      { label: "TAM", value: tamText },
+      { label: "SAM", value: samText },
+      { label: "SOM", value: somText },
+      { label: "Currency", value: currency },
+    ],
+  });
+  if (marketSummary) card.append(marketSummary);
 
   appendUnavailableBanner(
     card,
@@ -307,19 +472,27 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
     card.append(sub);
   }
 
-  // TAM / SAM / SOM
+  // TAM / SAM / SOM Chart + Detailed Cards
   const sizeSub = el("div", "tp-subsection");
   const sizeHead = el("div", "tp-badge-row");
   sizeHead.append(el("h4", "tp-subsection-title", "TAM / SAM / SOM Market Sizing"));
   sizeHead.append(createEpistemicBadge("derived_estimate"));
   sizeSub.append(sizeHead);
 
-  const currency = section.market_size_currency || "USD";
+  sizeSub.append(
+    renderMarketChart({
+      tam: section.tam,
+      sam: section.sam,
+      som: section.som,
+      currency,
+    }),
+  );
+
   const sizeGrid = el("div", "tp-grid-three");
   sizeGrid.append(
-    renderSizeEstimateCard("TAM", section.tam, currency, section, { onJumpToEvidence }),
-    renderSizeEstimateCard("SAM", section.sam, currency, section, { onJumpToEvidence }),
-    renderSizeEstimateCard("SOM", section.som, currency, section, { onJumpToEvidence }),
+    renderSizeEstimateCard("TAM", section.tam, currency, section, { onJumpToEvidence, evidenceOptions }),
+    renderSizeEstimateCard("SAM", section.sam, currency, section, { onJumpToEvidence, evidenceOptions }),
+    renderSizeEstimateCard("SOM", section.som, currency, section, { onJumpToEvidence, evidenceOptions }),
   );
   sizeSub.append(sizeGrid);
 
@@ -346,13 +519,9 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       )
     : [];
   if (sizingInputs.length > 0 || retainedEvidence.length > 0) {
-    const evSub = el("div", "tp-subsection");
-    evSub.append(
-      el(
-        "h4",
-        "tp-subsection-title",
-        "Market Evidence Classifications (Click Any Badge for Details)",
-      ),
+    const { details: evDetails, body: evBody } = renderAccordion(
+      "Market Evidence Classifications & Audit Ledger (Click Any Badge for Details)",
+      { count: sizingInputs.length + retainedEvidence.length, open: false },
     );
     const evGrid = el("div", "tp-grid-two");
 
@@ -408,7 +577,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
         eCard.append(createExternalLink(entry.source_url, entry.source_title || entry.source_url, "source-url"));
       }
       if (entry.source_id) {
-        appendEvidenceRefs(eCard, [entry.source_id], { onJump: onJumpToEvidence });
+        appendEvidenceRefs(eCard, [entry.source_id], refs);
       }
       evGrid.append(eCard);
     }
@@ -431,12 +600,12 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       rCard.append(el("h4", "", item.title || item.source_id || "Market Evidence"));
       if (item.claim) rCard.append(el("p", "swot-finding-detail", item.claim));
       if (item.url) rCard.append(createExternalLink(item.url, item.url, "source-url"));
-      if (item.source_id) appendEvidenceRefs(rCard, [item.source_id], { onJump: onJumpToEvidence });
+      if (item.source_id) appendEvidenceRefs(rCard, [item.source_id], refs);
       evGrid.append(rCard);
     }
 
-    evSub.append(evGrid);
-    card.append(evSub);
+    evBody.append(evGrid);
+    card.append(evDetails);
   }
 
   // Pricing & Affordability Summary (Stage 3)
@@ -450,7 +619,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
     appendLabeledList(prBox, "Annual Pricing", pr.annual_prices);
     appendLabeledList(prBox, "ARPU / Annual Spending", pr.arpu_estimates);
     appendLabeledList(prBox, "Spending Assumptions", pr.spending_assumptions);
-    appendEvidenceRefs(prBox, pr.source_ids, { onJump: onJumpToEvidence });
+    appendEvidenceRefs(prBox, pr.source_ids, refs);
     prSub.append(prBox);
     card.append(prSub);
   }
@@ -504,7 +673,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
         const tCard = el("div", "tp-subcard");
         tCard.append(el("h4", "", tr.trend || "Trend"));
         if (tr.description) tCard.append(el("p", "swot-finding-detail", tr.description));
-        appendEvidenceRefs(tCard, tr.source_ids, { onJump: onJumpToEvidence });
+        appendEvidenceRefs(tCard, tr.source_ids, refs);
         trendsGrid.append(tCard);
       }
       growthSub.append(trendsGrid);
@@ -516,7 +685,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       appendList(gd, g.discrepancies);
       growthSub.append(gd);
     }
-    appendEvidenceRefs(growthSub, g.source_ids, { onJump: onJumpToEvidence });
+    appendEvidenceRefs(growthSub, g.source_ids, refs);
     card.append(growthSub);
   }
 
@@ -534,7 +703,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       if (seg.description) item.append(el("p", "swot-finding-detail", seg.description));
       appendField(item, "Geography", seg.geography);
       appendField(item, "Scale Note", seg.estimated_size_note);
-      appendEvidenceRefs(item, seg.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(item, seg.source_ids, refs);
       segCard.append(item);
     }
   } else {
@@ -550,7 +719,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       item.append(el("p", "swot-finding-text", pain.pain_point || "Pain Point"));
       appendField(item, "Affected Segment", pain.affected_segment);
       if (pain.evidence_summary) item.append(el("p", "swot-finding-detail", pain.evidence_summary));
-      appendEvidenceRefs(item, pain.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(item, pain.source_ids, refs);
       painCard.append(item);
     }
   } else {
@@ -568,7 +737,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       if (sig.signal_type) top.append(createBadge(formatLabel(sig.signal_type), "user"));
       item.append(top);
       if (sig.evidence_summary) item.append(el("p", "swot-finding-detail", sig.evidence_summary));
-      appendEvidenceRefs(item, sig.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(item, sig.source_ids, refs);
       demandCard.append(item);
     }
   } else {
@@ -592,7 +761,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       if (opp.category) row.append(createBadge(formatLabel(opp.category), "accent"));
       oCard.append(row);
       if (opp.description) oCard.append(el("p", "swot-finding-detail", opp.description));
-      appendEvidenceRefs(oCard, opp.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(oCard, opp.source_ids, refs);
       oppGrid.append(oCard);
     }
     for (const gOpp of section.geographic_opportunities || []) {
@@ -602,7 +771,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
       if (gOpp.maturity_signal) row.append(createBadge(gOpp.maturity_signal, "user"));
       gCard.append(row);
       if (gOpp.rationale) gCard.append(el("p", "swot-finding-detail", gOpp.rationale));
-      appendEvidenceRefs(gCard, gOpp.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(gCard, gOpp.source_ids, refs);
       oppGrid.append(gCard);
     }
     oppSub.append(oppGrid);
@@ -618,7 +787,7 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
   if (Array.isArray(section.canonical_source_ids) && section.canonical_source_ids.length > 0) {
     const refsSub = el("div", "tp-subsection");
     refsSub.append(el("p", "orchestration-field-label", "Attributed Canonical Sources"));
-    appendEvidenceRefs(refsSub, section.canonical_source_ids, { onJump: onJumpToEvidence });
+    appendEvidenceRefs(refsSub, section.canonical_source_ids, refs);
     card.append(refsSub);
   }
 
@@ -635,16 +804,45 @@ const COMPETITOR_CLASS_LABELS = Object.freeze({
   potential_entrant: ["Potential Entrant", "model"],
 });
 
-export function renderCompetitiveAssessmentSection(competitive, { onJumpToEvidence = null } = {}) {
+export function renderCompetitiveAssessmentSection(
+  competitive,
+  { onJumpToEvidence = null, evidenceOptions = {} } = {},
+) {
   const section = competitive || {};
+  const refs = researchRefOptions(onJumpToEvidence, evidenceOptions);
   const card = createSectionShell(
     "agent-competitors",
-    "AGENT 03 · PHASE 1 RESEARCH",
+    "03",
+    "PHASE 1 RESEARCH",
     "Competitive Landscape",
     section.execution_status,
     section.availability,
     "Profiles validated competitors, official vs representative links, attributed claims vs model inferences, and uncovered gaps.",
+    { icon: "03" },
   );
+
+  const compCount = Array.isArray(section.competitors) ? section.competitors.length : 0;
+  const altCount = Array.isArray(section.candidate_alternatives)
+    ? section.candidate_alternatives.length
+    : 0;
+  const gapCount = Array.isArray(section.market_gaps) ? section.market_gaps.length : 0;
+  const compSummary = renderAgentSummary({
+    kicker: "Agent 03 · Competitive Landscape Takeaway",
+    headline:
+      compCount > 0
+        ? `Identified ${compCount} verified competitor profile(s)${altCount ? ` and ${altCount} unverified alternative(s)` : ""}.`
+        : altCount > 0
+          ? `No verified profiles met strict offering attribution; ${altCount} unverified alternative(s) retained.`
+          : "No verified competitor profiles were established from retrieved sources.",
+    body: section.competitive_positioning_summary || "",
+    kpis: [
+      { label: "Verified Profiles", value: String(compCount) },
+      { label: "Unverified Leads", value: String(altCount) },
+      { label: "Market Gaps", value: String(gapCount) },
+      { label: "Evidence Status", value: formatLabel(section.evidence_status || "unavailable") },
+    ],
+  });
+  if (compSummary) card.append(compSummary);
 
   const metaBadges = el("div", "tp-badge-row");
   if (section.search_status) {
@@ -747,7 +945,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
           item.append(el("p", "swot-finding-text", claim.claim || ""));
           if (claim.field) appendField(item, "Attribute", formatLabel(claim.field));
           if (claim.source_snippet) appendField(item, "Source Excerpt", claim.source_snippet);
-          appendEvidenceRefs(item, claim.source_ids, { onJump: onJumpToEvidence });
+          appendEvidenceRefs(item, claim.source_ids, refs);
           claimsWrap.append(item);
         }
         cCard.append(claimsWrap);
@@ -764,7 +962,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
           const item = el("div", "swot-finding-item");
           item.append(el("p", "swot-finding-text", inf.inference || ""));
           if (inf.basis) appendField(item, "Basis", inf.basis);
-          appendEvidenceRefs(item, inf.source_ids, { onJump: onJumpToEvidence });
+          appendEvidenceRefs(item, inf.source_ids, refs);
           infWrap.append(item);
         }
         cCard.append(infWrap);
@@ -779,7 +977,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
       }
 
       if (Array.isArray(comp.source_ids) && comp.source_ids.length > 0) {
-        appendEvidenceRefs(cCard, comp.source_ids, { onJump: onJumpToEvidence });
+        appendEvidenceRefs(cCard, comp.source_ids, refs);
       }
       grid.append(cCard);
     }
@@ -857,7 +1055,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
         aCard.append(urlRow);
       }
       if (Array.isArray(alt.source_ids) && alt.source_ids.length > 0) {
-        appendEvidenceRefs(aCard, alt.source_ids, { onJump: onJumpToEvidence });
+        appendEvidenceRefs(aCard, alt.source_ids, refs);
       }
       altGrid.append(aCard);
     }
@@ -877,7 +1075,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
       item.style.marginTop = "8px";
       item.append(el("p", "swot-finding-text", gc.claim || ""));
       if (gc.source_snippet) appendField(item, "Excerpt", gc.source_snippet);
-      appendEvidenceRefs(item, gc.source_ids, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(item, gc.source_ids, refs);
       gapSub.append(item);
     }
     card.append(gapSub);
@@ -892,7 +1090,7 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
   if (Array.isArray(section.canonical_source_ids) && section.canonical_source_ids.length > 0) {
     const refsSub = el("div", "tp-subsection");
     refsSub.append(el("p", "orchestration-field-label", "Attributed Canonical Sources"));
-    appendEvidenceRefs(refsSub, section.canonical_source_ids, { onJump: onJumpToEvidence });
+    appendEvidenceRefs(refsSub, section.canonical_source_ids, refs);
     card.append(refsSub);
   }
 
