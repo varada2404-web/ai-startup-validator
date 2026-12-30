@@ -53,6 +53,7 @@ PitchCheck.ai is an executive-ready, AI-powered startup validation platform deve
 This platform was designed, architected, and built as part of the **Infosys Springboard Virtual Internship 0.7**.
 
 The project demonstrates production-oriented AI engineering practices including:
+
 - Multi-agent orchestration with **LangGraph** and typed **Pydantic v2** data contracts.
 - Live web research grounding with canonical source provenance and zero-hallucination guardrails.
 - Resilient LLM provider routing (**Google Gemini** with automatic **Groq** fallback, structured-output repair, and partial recovery).
@@ -76,15 +77,15 @@ Early-stage founders typically juggle disconnected tools to validate an idea—s
 
 ## Key Capabilities
 
-| Capability | Description |
-|---|---|
-| **Pre-Flight Input Validation** | Deterministic validation (`POST /api/v2/evaluations/validate`) catches gibberish, numeric/symbol-only inputs, and prompt-injection attempts while accepting natural-language geographies (e.g., *"Tier-2 cities across India"*, *"Mysuru, Karnataka"*) and flexible customer segments. |
-| **Two-Phase Six-Agent Evaluation** | Phase 1 runs Agents 01–03 in parallel for live web research; a canonical aggregation & digest layer consolidates evidence; Phase 2 runs Agents 04–06 sequentially (`SWOT → MVP → GTM`) for stable, quota-safe synthesis. |
-| **Canonical Evidence & Provenance** | Deduplicates sources across agents with deterministic canonical IDs (`csrc_*`), claim IDs (`clm_*`), 6-tier evidence classification, and cross-agent consistency auditing. |
-| **Resilient LLM Routing** | Primary **Google Gemini** with automatic **Groq** fallback, retry policies, workflow deadline awareness, concurrency budgets, structured-output JSON repair, and partial-section recovery. |
+| Capability                                  | Description                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Pre-Flight Input Validation**             | Deterministic validation (`POST /api/v2/evaluations/validate`) catches gibberish, numeric/symbol-only inputs, and prompt-injection attempts while accepting natural-language geographies (e.g., _"Tier-2 cities across India"_, _"Mysuru, Karnataka"_) and flexible customer segments.                                    |
+| **Two-Phase Six-Agent Evaluation**          | Phase 1 runs Agents 01–03 in parallel for live web research; a canonical aggregation & digest layer consolidates evidence; Phase 2 runs Agents 04–06 sequentially (`SWOT → MVP → GTM`) for stable, quota-safe synthesis.                                                                                                  |
+| **Canonical Evidence & Provenance**         | Deduplicates sources across agents with deterministic canonical IDs (`csrc_*`), claim IDs (`clm_*`), 6-tier evidence classification, and cross-agent consistency auditing.                                                                                                                                                |
+| **Resilient LLM Routing**                   | Primary **Google Gemini** with automatic **Groq** fallback, retry policies, workflow deadline awareness, concurrency budgets, structured-output JSON repair, and partial-section recovery.                                                                                                                                |
 | **Dual-Mode AI Startup Advisor (Agent 07)** | Optional conversational advisor loaded directly from persisted SQLite evaluations—supporting **Text Chat** and **Browser-Native Voice** (continuous `SpeechRecognition` with 1.8s silence debounce + `speechSynthesis` TTS), `GO` / `VALIDATE` / `PIVOT` verdicts, 30-day action plans, and deterministic local fallback. |
-| **Executive SaaS Dashboard** | Summary-first agent cards, progressive disclosure accordions, publisher-domain citation pills, slide-over Evidence Drawer, proportional TAM/SAM/SOM bar chart, and 3×3 Impact × Likelihood Risk Priority Matrix. |
-| **One-Click Executive PDF Export** | Sticky topbar **Export PDF Report** button and **Export Report** preview tab generating a clean, white-background A4/Letter PDF covering all 9 sections (including active AI Advisor Q&A and a deduplicated clickable Source Links appendix). |
+| **Executive SaaS Dashboard**                | Summary-first agent cards, progressive disclosure accordions, publisher-domain citation pills, slide-over Evidence Drawer, proportional TAM/SAM/SOM bar chart, and 3×3 Impact × Likelihood Risk Priority Matrix.                                                                                                          |
+| **One-Click Executive PDF Export**          | Sticky topbar **Export PDF Report** button and **Export Report** preview tab generating a clean, white-background A4/Letter PDF covering all 9 sections (including active AI Advisor Q&A and a deduplicated clickable Source Links appendix).                                                                             |
 
 ---
 
@@ -243,19 +244,19 @@ The frontend is built with **Vanilla JavaScript ES Modules**, semantic HTML5, an
 
 ## Technology Stack
 
-| Layer | Technologies |
-|---|---|
-| **Language** | Python 3.11+ |
-| **Backend API** | FastAPI, Uvicorn |
-| **Orchestration** | LangGraph |
-| **Data Validation** | Pydantic v2 |
-| **LLM Providers** | Google Gemini (`google-genai`), Groq (`groq`) |
-| **Web Research** | Tavily Search API (`tavily-python`, `httpx`) |
-| **Persistence** | SQLite (`RunStore` / `completed_evaluations`) |
-| **Frontend** | HTML5, CSS3, Vanilla JavaScript (ES Modules), Web Speech API (`SpeechRecognition` & `speechSynthesis`) |
-| **Testing & Linting** | Pytest, `pytest-asyncio`, Ruff |
-| **Packaging & Env** | `uv`, `python-dotenv`, `pyproject.toml` |
-| **Deployment** | Render |
+| Layer                 | Technologies                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------ |
+| **Language**          | Python 3.11+                                                                                           |
+| **Backend API**       | FastAPI, Uvicorn                                                                                       |
+| **Orchestration**     | LangGraph                                                                                              |
+| **Data Validation**   | Pydantic v2                                                                                            |
+| **LLM Providers**     | Google Gemini (`google-genai`), Groq (`groq`)                                                          |
+| **Web Research**      | Tavily Search API (`tavily-python`, `httpx`)                                                           |
+| **Persistence**       | SQLite (`RunStore` / `completed_evaluations`)                                                          |
+| **Frontend**          | HTML5, CSS3, Vanilla JavaScript (ES Modules), Web Speech API (`SpeechRecognition` & `speechSynthesis`) |
+| **Testing & Linting** | Pytest, `pytest-asyncio`, Ruff                                                                         |
+| **Packaging & Env**   | `uv`, `python-dotenv`, `pyproject.toml`                                                                |
+| **Deployment**        | Render                                                                                                 |
 
 ---
 
@@ -380,12 +381,12 @@ python -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --por
 
 ## API Reference
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/v1/health` | Service health, active mode (`LIVE` / `DEMO`), and provider readiness. |
-| `POST` | `/api/v2/evaluations/validate` | Deterministic pre-flight input validation (idea, geography, customer). |
-| `POST` | `/api/v2/evaluations` | Run the full six-agent two-phase evaluation and persist the result. |
-| `POST` | `/api/v1/evaluations/{evaluation_id}/advisor/session` | Load a persisted evaluation and generate the Agent 07 initial brief (`GO`/`VALIDATE`/`PIVOT`, risks, MVP focus, 30-day plan). |
+| Method | Endpoint                                              | Description                                                                                                                                  |
+| ------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`  | `/api/v1/health`                                      | Service health, active mode (`LIVE` / `DEMO`), and provider readiness.                                                                       |
+| `POST` | `/api/v2/evaluations/validate`                        | Deterministic pre-flight input validation (idea, geography, customer).                                                                       |
+| `POST` | `/api/v2/evaluations`                                 | Run the full six-agent two-phase evaluation and persist the result.                                                                          |
+| `POST` | `/api/v1/evaluations/{evaluation_id}/advisor/session` | Load a persisted evaluation and generate the Agent 07 initial brief (`GO`/`VALIDATE`/`PIVOT`, risks, MVP focus, 30-day plan).                |
 | `POST` | `/api/v1/evaluations/{evaluation_id}/advisor/message` | Ask a grounded follow-up question to Agent 07 (returns `text_response`, `spoken_response`, `action_items`, and verified `evidence_sources`). |
 
 ### Example Evaluation Request (`POST /api/v2/evaluations`)
@@ -431,6 +432,7 @@ node --check frontend/js/render_pdf_report.js
 PitchCheck.ai is deployed on **Render** (`https://pitchcheck-ai.onrender.com`), with FastAPI serving both the REST API and the static frontend assets.
 
 Required production environment variables:
+
 - `APP_MODE` (`live` or `demo`)
 - `GEMINI_API_KEY`
 - `GROQ_API_KEY`
@@ -450,28 +452,29 @@ Required production environment variables:
 
 ## Roadmap
 
-| Component | Status |
-|---|---|
-| Agent 01 — Startup Idea Research (`Concept Brief`) | Implemented |
-| Agent 02 — Market Analysis & Deterministic TAM/SAM/SOM | Implemented |
-| Agent 03 — Competitor Discovery & Grounding | Implemented |
-| Agent 04 — SWOT, Risk Registers & 3×3 Risk Matrix | Implemented |
-| Agent 05 — MVP Roadmap & 4-Tier Prioritization | Implemented |
-| Agent 06 — Go-To-Market & Pricing Analysis | Implemented |
+| Component                                                      | Status      |
+| -------------------------------------------------------------- | ----------- |
+| Agent 01 — Startup Idea Research (`Concept Brief`)             | Implemented |
+| Agent 02 — Market Analysis & Deterministic TAM/SAM/SOM         | Implemented |
+| Agent 03 — Competitor Discovery & Grounding                    | Implemented |
+| Agent 04 — SWOT, Risk Registers & 3×3 Risk Matrix              | Implemented |
+| Agent 05 — MVP Roadmap & 4-Tier Prioritization                 | Implemented |
+| Agent 06 — Go-To-Market & Pricing Analysis                     | Implemented |
 | Two-Phase LangGraph Orchestration & Canonical Evidence Library | Implemented |
-| Pre-Flight Input Validation & Flexible Geography Support | Implemented |
-| Gemini → Groq Fallback, Retry & Structured-Output Repair | Implemented |
-| Agent 07 — Dual-Mode AI Startup Advisor (Voice + Text) | Implemented |
-| Executive SaaS Frontend & Slide-Over Evidence Drawer | Implemented |
-| Executive PDF Report Generator (9-Section Print Export) | Implemented |
-| Historical Multi-Idea Comparison Dashboard | Planned |
-| Cloud-Hosted STT/TTS Voice Backend Integration | Planned |
+| Pre-Flight Input Validation & Flexible Geography Support       | Implemented |
+| Gemini → Groq Fallback, Retry & Structured-Output Repair       | Implemented |
+| Agent 07 — Dual-Mode AI Startup Advisor (Voice + Text)         | Implemented |
+| Executive SaaS Frontend & Slide-Over Evidence Drawer           | Implemented |
+| Executive PDF Report Generator (9-Section Print Export)        | Implemented |
+| Historical Multi-Idea Comparison Dashboard                     | Planned     |
+| Cloud-Hosted STT/TTS Voice Backend Integration                 | Planned     |
 
 ---
 
 ## Limitations
 
 PitchCheck.ai provides AI-assisted startup research and decision support—not guaranteed commercial outcomes.
+
 - Web research coverage depends on publicly indexed sources returned by the search provider.
 - Indicative market-size estimates rely on retrieved secondary/industry reports and should be independently audited before financial modeling.
 - Browser-native voice recognition (`SpeechRecognition`) depends on browser support (best experienced in Chrome/Edge) and microphone permissions; Text Mode is always available as a fallback.
