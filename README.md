@@ -2,438 +2,242 @@
 
 **Turn startup ideas into evidence-backed opportunities.**
 
-PitchCheck.ai is an AI-powered startup validation platform that transforms early-stage business ideas into structured, research-backed evaluations using a coordinated multi-agent architecture.
+PitchCheck.ai is an executive-ready, AI-powered startup validation platform developed during the **Infosys Springboard Virtual Internship 0.7**. It transforms early-stage startup concepts into structured, source-grounded evaluations using a coordinated multi-agent LangGraph pipeline, an interactive dual-mode **AI Startup Advisor (Agent 07)**, and a print-ready **Executive PDF Report Generator**.
 
 <p align="center">
-  <a href="https://pitchcheck-ai.onrender.com"><img src="https://img.shields.io/badge/Live%20Demo-PitchCheck.ai-8B6BA8?style=for-the-badge" alt="Live Demo"></a>
+  <a href="https://pitchcheck-ai.onrender.com"><img src="https://img.shields.io/badge/Live%20Demo-PitchCheck.ai-6846BB?style=for-the-badge" alt="Live Demo"></a>
+  <img src="https://img.shields.io/badge/Infosys%20Springboard-Virtual%20Internship%200.7-007CC3?style=for-the-badge" alt="Infosys Springboard Virtual Internship 0.7">
+</p>
+
+<p align="center">
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI">
   <img src="https://img.shields.io/badge/LangGraph-Orchestration-1C7C54?style=flat-square" alt="LangGraph">
-  <img src="https://img.shields.io/badge/AI-Six%20Specialized%20Agents-8B6BA8?style=flat-square" alt="Multi-Agent AI">
+  <img src="https://img.shields.io/badge/AI-7%20Specialized%20Agents-7C5CFF?style=flat-square" alt="7 Specialized Agents">
+  <img src="https://img.shields.io/badge/Frontend-Vanilla%20ES%20Modules-F7DF1E?style=flat-square&logo=javascript&logoColor=black" alt="Vanilla JS">
+  <img src="https://img.shields.io/badge/Persistence-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite">
   <img src="https://img.shields.io/badge/Deployment-Render-46E3B7?style=flat-square&logo=render&logoColor=black" alt="Render">
 </p>
 
 <p align="center">
-  <strong><a href="https://pitchcheck-ai.onrender.com">Launch PitchCheck.ai →</a></strong>
+  <strong><a href="https://pitchcheck-ai.onrender.com">Launch PitchCheck.ai →</a></strong> ·
+  <strong><a href="https://pitchcheck-ai.onrender.com/docs">Interactive API Docs (Swagger UI) →</a></strong>
 </p>
 
 ---
 
 ## Table of Contents
 
-- [Overview](#overview)
-- [The Problem](#the-problem)
-- [Key Features](#key-features)
-- [Six-Agent Architecture](#six-agent-architecture)
-- [System Architecture](#system-architecture)
-- [Evaluation Workflow](#evaluation-workflow)
-- [Evidence and Reliability](#evidence-and-reliability)
+- [About the Internship Project](#about-the-internship-project)
+- [Overview & Problem Statement](#overview--problem-statement)
+- [Key Capabilities](#key-capabilities)
+- [Multi-Agent Architecture (Agents 01–07)](#multi-agent-architecture-agents-0107)
+- [System Architecture & Data Flow](#system-architecture--data-flow)
+- [Evidence Grounding, Provenance & Reliability](#evidence-grounding-provenance--reliability)
+- [Executive SaaS Frontend & PDF Report Generator](#executive-saas-frontend--pdf-report-generator)
 - [Technology Stack](#technology-stack)
 - [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [API Documentation](#api-documentation)
-- [Testing and Code Quality](#testing-and-code-quality)
+- [Getting Started (Local Setup)](#getting-started-local-setup)
+- [API Reference](#api-reference)
+- [Testing & Code Quality](#testing--code-quality)
 - [Deployment](#deployment)
 - [Design Principles](#design-principles)
 - [Roadmap](#roadmap)
-- [Contributing](#contributing)
-- [License](#license)
+- [Limitations](#limitations)
+- [Contributing & License](#contributing--license)
 
 ---
 
-## Overview
+## About the Internship Project
 
-Turning a startup idea into a viable business requires more than creativity. Founders need to understand the problem they are solving, investigate market demand, identify existing competitors, assess risks, define an initial product, and determine how to reach their customers.
+This platform was designed, architected, and built as part of the **Infosys Springboard Virtual Internship 0.7**.
 
-These activities traditionally require extensive research, multiple tools, and considerable business analysis.
-
-**PitchCheck.ai brings these validation activities into one integrated platform.**
-
-It uses six specialized AI agents coordinated through a two-phase evaluation workflow to investigate different dimensions of a startup opportunity.
-
-Instead of depending on a single generic AI response, the platform separates research and strategic responsibilities, consolidates evidence, and produces a structured startup evaluation.
-
-The system is designed around three fundamental principles:
-
-- **Research before strategy:** Strategic recommendations are informed by previously collected research.
-- **Evidence before conclusions:** Findings retain supporting evidence and distinguish facts from assumptions.
-- **Structured intelligence over generic responses:** Each agent has a defined responsibility and produces validated structured outputs.
-
-The result is a unified evaluation that helps founders understand their opportunities, identify uncertainties, and make more informed early-stage business decisions.
-
-## The Problem
-
-Early-stage founders frequently encounter several challenges:
-
-- Limited access to reliable market research.
-- Difficulty estimating market opportunities.
-- Incomplete understanding of competitors.
-- Uncertainty about business risks and opportunities.
-- Difficulty prioritizing MVP features.
-- Lack of a clear go-to-market strategy.
-- Fragmented research across multiple platforms.
-
-PitchCheck.ai addresses these challenges by combining specialized research and strategic analysis into one coordinated evaluation process.
+The project demonstrates production-oriented AI engineering practices including:
+- Multi-agent orchestration with **LangGraph** and typed **Pydantic v2** data contracts.
+- Live web research grounding with canonical source provenance and zero-hallucination guardrails.
+- Resilient LLM provider routing (**Google Gemini** with automatic **Groq** fallback, structured-output repair, and partial recovery).
+- SQLite evaluation persistence powering an on-demand **Dual-Mode (Voice + Text) Startup Advisor**.
+- A zero-framework, executive-grade SaaS frontend with interactive evidence drawers, market/risk visualizations, and print-ready PDF report export.
 
 ---
 
-## Key Features
+## Overview & Problem Statement
 
-### 1. Six Specialized AI Agents
+Early-stage founders typically juggle disconnected tools to validate an idea—searching for market reports, mapping competitors, estimating TAM/SAM/SOM, brainstorming risks, scoping an MVP, and drafting a go-to-market plan. Generic single-prompt AI tools often hallucinate market sizes, invent competitor URLs, and blur verified facts with speculation.
 
-Six independent agents perform dedicated startup validation tasks across research and strategy.
+**PitchCheck.ai solves this by separating research, evidence consolidation, strategic synthesis, and founder advisory into specialized, contract-validated stages:**
 
-### 2. Two-Phase Parallel Execution
-
-The evaluation workflow separates research from strategic analysis.
-
-- Phase 1 executes three research agents in parallel.
-- Evidence aggregation consolidates their outputs.
-- Phase 2 executes three strategic agents in parallel.
-
-This architecture allows strategic agents to work with a shared research foundation.
-
-### 3. Evidence-Grounded Research
-
-- Web-based information retrieval.
-- Supporting source references.
-- Evidence extraction and validation.
-- Source provenance.
-- Confidence and uncertainty handling.
-- Separation of research findings and assumptions.
-
-### 4. Structured AI Outputs
-
-The application uses structured data contracts to improve consistency and reliability.
-
-- Pydantic-based validation.
-- Typed agent outputs.
-- Schema validation.
-- Explicit missing-evidence handling.
-- Agent-specific execution states.
-- Error and partial-result handling.
-
-### 5. Consolidated Startup Evaluation
-
-Research and strategic outputs are combined into a unified evaluation rather than presented as disconnected AI responses.
-
-### 6. Interactive Validation Workspace
-
-The frontend provides:
-
-- Startup idea submission.
-- Target geography input.
-- Optional target customer input.
-- Evaluation report visualization.
-- Agent assessment sections.
-- Supporting evidence.
-- Evaluation limitations.
-- Error handling and retry support.
+1. **Research before strategy:** Independent research agents retrieve live web evidence before strategic agents synthesize recommendations.
+2. **Evidence before conclusions:** Every factual claim retains canonical source IDs, publisher domains, and verbatim excerpts—strictly separated from analytical inferences and unverified assumptions.
+3. **Deterministic sizing over guessed numbers:** Numerical TAM/SAM/SOM calculations are computed deterministically in Python from extracted, currency- and geography-checked evidence.
+4. **Interactive decision support:** Founders can inspect every source in a slide-over drawer, interrogate their saved evaluation via voice or text with **Agent 07 (AI Advisor)**, and export a clean **Executive PDF Report**.
 
 ---
 
-## Six-Agent Architecture
+## Key Capabilities
 
-PitchCheck.ai uses six specialized agents organized into two distinct phases.
+| Capability | Description |
+|---|---|
+| **Pre-Flight Input Validation** | Deterministic validation (`POST /api/v2/evaluations/validate`) catches gibberish, numeric/symbol-only inputs, and prompt-injection attempts while accepting natural-language geographies (e.g., *"Tier-2 cities across India"*, *"Mysuru, Karnataka"*) and flexible customer segments. |
+| **Two-Phase Six-Agent Evaluation** | Phase 1 runs Agents 01–03 in parallel for live web research; a canonical aggregation & digest layer consolidates evidence; Phase 2 runs Agents 04–06 sequentially (`SWOT → MVP → GTM`) for stable, quota-safe synthesis. |
+| **Canonical Evidence & Provenance** | Deduplicates sources across agents with deterministic canonical IDs (`csrc_*`), claim IDs (`clm_*`), 6-tier evidence classification, and cross-agent consistency auditing. |
+| **Resilient LLM Routing** | Primary **Google Gemini** with automatic **Groq** fallback, retry policies, workflow deadline awareness, concurrency budgets, structured-output JSON repair, and partial-section recovery. |
+| **Dual-Mode AI Startup Advisor (Agent 07)** | Optional conversational advisor loaded directly from persisted SQLite evaluations—supporting **Text Chat** and **Browser-Native Voice** (continuous `SpeechRecognition` with 1.8s silence debounce + `speechSynthesis` TTS), `GO` / `VALIDATE` / `PIVOT` verdicts, 30-day action plans, and deterministic local fallback. |
+| **Executive SaaS Dashboard** | Summary-first agent cards, progressive disclosure accordions, publisher-domain citation pills, slide-over Evidence Drawer, proportional TAM/SAM/SOM bar chart, and 3×3 Impact × Likelihood Risk Priority Matrix. |
+| **One-Click Executive PDF Export** | Sticky topbar **Export PDF Report** button and **Export Report** preview tab generating a clean, white-background A4/Letter PDF covering all 9 sections (including active AI Advisor Q&A and a deduplicated clickable Source Links appendix). |
 
-### Phase 1 — Research Agents
+---
+
+## Multi-Agent Architecture (Agents 01–07)
+
+### Phase 1 — Parallel Research Agents
 
 <details>
-<summary><strong>Agent 1 — Startup Idea Research</strong></summary>
+<summary><strong>Agent 01 — Startup Idea Research (Concept Brief)</strong></summary>
 
-Investigates the submitted startup concept and establishes the research foundation.
-
-Responsibilities:
-
-- Understands and analyzes the startup idea.
-- Extracts important concepts and research requirements.
-- Develops relevant research queries.
-- Retrieves relevant external information.
-- Organizes findings and supporting evidence.
-- Packages research into structured outputs.
-
-**Purpose:** Establish a research foundation for understanding the startup opportunity.
+- Parses the founder's submission into structured concept framing: industry, geography, business model, problem, proposed solution, and target customer segments.
+- Explicitly catalogs unverified assumptions and missing information.
+- Plans targeted research queries and retrieves live web signals via Tavily across market, competitor, pain-point, pricing, and industry-trend categories.
 
 </details>
 
 <details>
-<summary><strong>Agent 2 — Market Analysis</strong></summary>
+<summary><strong>Agent 02 — Market Analysis & Sizing (Market Opportunity)</strong></summary>
 
-Investigates the market opportunity surrounding the startup idea.
-
-Responsibilities:
-
-- Total Addressable Market (TAM) research.
-- Serviceable Addressable Market (SAM) estimation.
-- Serviceable Obtainable Market (SOM) estimation.
-- Market growth and CAGR research.
-- Target geography analysis.
-- Customer-segment identification.
-- Customer demand and pain-point analysis.
-- Industry trends and market opportunities.
-- Supporting evidence and source references.
-
-**Market sizing methodology:**
-
-PitchCheck uses deterministic calculations for numerical market estimates wherever the required inputs and assumptions are available.
-
-LLMs assist with research and interpretation rather than independently inventing market-size figures.
-
-**Purpose:** Understand the market opportunity and commercial potential.
+- Performs natural-language canonical geography extraction (`country`, `target_regions`, `target_cities`) so country-wide evidence matches regional launch scopes while excluding unrelated countries.
+- Extracts monetary figures (including Indian number formatting), CAGR, customer counts, and pricing/ARPU benchmarks.
+- Applies a **6-tier evidence classification** (`VERIFIED`, `PARTIALLY_SUPPORTED`, `UNVERIFIED`, `CONFLICTING`, `INFERRED`, `ASSUMPTION`) with independent per-tier eligibility for TAM, SAM, and SOM.
+- Computes deterministic TAM / SAM / SOM baselines (with Tier-B indicative fallback clearly labeled when secondary/industry reports are used) and detects source conflicts when geography, currency, period, and market definition match.
 
 </details>
 
 <details>
-<summary><strong>Agent 3 — Competitor Analysis</strong></summary>
+<summary><strong>Agent 03 — Competitor Analysis (Competitive Landscape)</strong></summary>
 
-Investigates the competitive landscape surrounding the startup concept.
-
-Responsibilities:
-
-- Direct competitor identification.
-- Indirect competitor identification.
-- Competitor product and service analysis.
-- Competitor strengths and weaknesses.
-- Competitive positioning.
-- Market gaps and differentiation opportunities.
-- Competitor evidence and source references.
-- Duplicate competitor consolidation.
-- Source and profile validation.
-
-**Purpose:** Understand existing alternatives and identify potential competitive differentiation.
+- Generates category-, industry-, customer-, and geography-oriented discovery queries rather than over-indexing on the startup's own name.
+- Strictly validates competitor profiles against retrieved verbatim offering evidence and official vs. representative URLs.
+- Retains players mentioned in retrieved sources that do not meet full offering-attribution rules separately as `candidate_alternatives` (`potential` / `adjacent`) with transparent verification limitations.
 
 </details>
 
-### Evidence Aggregation Layer
+### Evidence Aggregation, Grounding & Supplemental Research
 
-After the three research agents complete their execution, their structured outputs are consolidated into a shared evidence context.
+- **Canonical Aggregation (`backend/app/graph/aggregator.py`):** Merges Phase 1 outputs into a unified `AggregatedResearchBundle` with deterministic `csrc_*` source IDs, `clm_*` claim IDs, numeric fact consistency validation, and per-agent provenance counts.
+- **Phase 2 Research Digest (`backend/app/graph/phase2_digest.py`):** Prioritizes high-value market sizing, pricing, competitor, and pain-point evidence within a structured prompt budget.
+- **Shared Research Service (`backend/app/services/shared_research.py`):** Enables bounded, provenance-preserving supplemental research when Phase 2 agents detect topical evidence gaps.
 
-This layer prepares research information for the strategic agents.
-
-Its responsibilities include:
-
-- Collecting research outputs.
-- Organizing supporting evidence.
-- Preserving source references.
-- Maintaining the distinction between findings and assumptions.
-- Preparing a consolidated research context.
-- Handling incomplete research results.
-
-The strategic phase uses this consolidated context rather than independently repeating the entire research process.
-
-### Phase 2 — Strategic Agents
+### Phase 2 — Sequential Strategic Synthesis (`Agent 04 → Agent 05 → Agent 06`)
 
 <details>
-<summary><strong>Agent 4 — SWOT and Risk Analysis</strong></summary>
+<summary><strong>Agent 04 — SWOT & Risk Analysis (Risks & SWOT)</strong></summary>
 
-Evaluates the startup opportunity using structured strategic analysis.
-
-Responsibilities:
-
-- Strength identification.
-- Weakness identification.
-- Opportunity assessment.
-- Threat identification.
-- Business risk analysis.
-- Market-related risks.
-- Strategic considerations.
-- Evidence-supported SWOT findings.
-
-**Purpose:** Understand the internal and external factors influencing the startup opportunity.
+- Synthesizes a 4-quadrant SWOT analysis (Strengths, Weaknesses, Opportunities, Threats) grounded in canonical evidence references.
+- Categorizes risks across 5 domains (Technical, Market, Financial, Operational, Regulatory) with severity, likelihood, impact, mitigation strategies, and qualitative priority ranking.
 
 </details>
 
 <details>
-<summary><strong>Agent 5 — MVP Recommendation</strong></summary>
+<summary><strong>Agent 05 — MVP Recommendations (MVP Roadmap)</strong></summary>
 
-Translates the startup concept and research findings into an initial product-development direction.
-
-Responsibilities:
-
-- Core MVP feature identification.
-- Feature prioritization.
-- Essential versus optional feature classification.
-- Initial product scope.
-- Features to postpone.
-- Development considerations.
-- MVP validation recommendations.
-
-**Purpose:** Help founders determine what to build first without unnecessarily expanding the initial product scope.
+- Defines the initial MVP objective, problem/solution framing, early adopter profile, and explicit scope boundaries.
+- Prioritizes features across 4 distinct tiers: **Must Have**, **Should Have**, **Could Have**, and **Deferred**—plus structured validation experiments with pass/fail criteria.
 
 </details>
 
 <details>
-<summary><strong>Agent 6 — Go-To-Market Strategy</strong></summary>
+<summary><strong>Agent 06 — Go-To-Market Strategy (Go-to-Market)</strong></summary>
 
-Develops an initial commercialization strategy using the available research and strategic context.
+- Recommends initial market-entry strategy, launch geography, positioning & messaging, and prioritized acquisition channels.
+- Strictly separates observed market pricing benchmarks (propagated from Phase 1) from unverified pricing hypotheses, alongside phased rollout milestones.
 
-Responsibilities:
+</details>
 
-- Product positioning.
-- Target customer identification.
-- Customer acquisition channels.
-- Launch strategy.
-- Initial market-entry recommendations.
-- Pricing considerations where supported.
-- Growth opportunities.
-- Go-to-market risks and assumptions.
+### Final Evaluation Composer, Cross-Agent Consistency & Persistence
 
-**Purpose:** Translate the startup opportunity into an actionable market-entry direction.
+- **Cross-Agent Consistency (`backend/app/agents/final_evaluation/consistency.py`):** Deterministically audits alignment across market, competitor, SWOT, MVP, GTM, and pricing sections.
+- **Final Composer (`backend/app/agents/final_evaluation/composer.py`):** Assembles the complete `FinalEvaluationResponse` (11 sections + full research/LLM diagnostics) and persists completed evaluations in SQLite (`completed_evaluations`).
+
+### On-Demand Advisory — Agent 07
+
+<details>
+<summary><strong>Agent 07 — Dual-Mode Startup Advisor (AI Advisor)</strong></summary>
+
+- Operates as an independent advisory module loaded directly from a persisted `evaluation_id`—**never reruns Agents 01–06 or consumes Tavily credits**.
+- **Session Brief (`POST /api/v1/evaluations/{evaluation_id}/advisor/session`):** Produces a `GO` / `VALIDATE` / `PIVOT` verdict, executive summary, top 3 risks, recommended MVP focus, 30-day 4-week action plan, confidence level, and verified canonical sources.
+- **Conversational Q&A (`POST /api/v1/evaluations/{evaluation_id}/advisor/message`):** Classifies founder intent (`verdict`, `risks`, `mvp`, `gtm`, `pricing`, `general_chat`), maintains bounded conversation history (last 8 turns), returns both written `text_response` and natural TTS `spoken_response`, strips any unverified URLs server-side, and falls back deterministically if live LLMs are unavailable.
+- **Modular Voice Layer (`frontend/js/advisor-voice.js`):** Uses browser-native `SpeechRecognition` (`continuous = true`, `interimResults = true`, 1.8s silence debounce timer, live transcript preview) and `window.speechSynthesis` with automatic mic/audio cleanup on mode or tab switch.
 
 </details>
 
 ---
 
-## System Architecture
-
-PitchCheck.ai follows a two-phase multi-agent architecture coordinated through a LangGraph-based orchestration workflow.
-
-### High-Level Architecture
+## System Architecture & Data Flow
 
 ![PitchCheck System Architecture](https://github.com/user-attachments/assets/3bbcf412-5d76-4e04-b980-5c5533796ff3)
-
-### Architecture Flow
 
 ```mermaid
 flowchart TB
     U[Founder / User]
-    UI[PitchCheck Frontend]
+    UI[Executive SaaS Frontend<br/>Vanilla HTML / CSS / ES Modules]
+    VAL[Pre-Flight Input Validator]
     API[FastAPI Backend]
-    ORCH[LangGraph Evaluation Orchestrator]
+    ORCH[LangGraph Two-Phase Orchestrator]
 
     subgraph P1["PHASE 1 — PARALLEL RESEARCH"]
-        A1[Agent 1: Idea Research]
-        A2[Agent 2: Market Analysis]
-        A3[Agent 3: Competitor Analysis]
+        A1[Agent 01: Idea Research]
+        A2[Agent 02: Market Analysis]
+        A3[Agent 03: Competitor Analysis]
     end
 
-    subgraph E["EVIDENCE AGGREGATION"]
-        EP[Research Consolidation]
-        EV[Evidence and Provenance]
+    subgraph AGG["EVIDENCE AGGREGATION & PROVENANCE"]
+        EP[Canonical Source & Claim Registry]
+        DG[Phase 2 Research Digest]
     end
 
-    subgraph P2["PHASE 2 — PARALLEL STRATEGY"]
-        A4[Agent 4: SWOT and Risk]
-        A5[Agent 5: MVP Recommendation]
-        A6[Agent 6: Go-To-Market]
+    subgraph P2["PHASE 2 — SEQUENTIAL STRATEGY"]
+        A4[Agent 04: SWOT & Risk] --> A5[Agent 05: MVP Roadmap] --> A6[Agent 06: Go-to-Market]
     end
 
-    subgraph FINAL["FINAL EVALUATION"]
-        RC[Consolidated Evaluation]
-        VALID[Schema and Contract Validation]
-        REPORT[Structured Startup Report]
+    subgraph FINAL["COMPOSITION, PERSISTENCE & ADVISORY"]
+        COMP[Final Evaluation Composer & Consistency Audit]
+        DB[(SQLite Evaluation Store)]
+        A7[Agent 07: Dual-Mode AI Advisor<br/>Voice + Text]
+        PDF[Executive PDF Report Generator<br/>9-Section Print Engine]
     end
 
-    U --> UI
-    UI --> API
-    API --> ORCH
-
-    ORCH --> A1
-    ORCH --> A2
-    ORCH --> A3
-
-    A1 --> EP
-    A2 --> EP
-    A3 --> EP
-
-    EP --> EV
-    EV --> A4
-    EV --> A5
-    EV --> A6
-
-    A4 --> RC
-    A5 --> RC
-    A6 --> RC
-
-    RC --> VALID
-    VALID --> REPORT
-    REPORT --> API
-    API --> UI
-    UI --> U
+    U --> UI --> VAL --> API --> ORCH
+    ORCH --> A1 & A2 & A3
+    A1 & A2 & A3 --> EP --> DG --> A4
+    A6 --> COMP --> DB
+    COMP --> API --> UI
+    DB --> A7 <--> UI
+    UI --> PDF
 ```
 
-### Shared Infrastructure
+---
 
-The evaluation workflow is supported by shared infrastructure components:
+## Evidence Grounding, Provenance & Reliability
 
-- **LLM Provider Layer:** Integrates configured language model providers.
-- **Web Research Layer:** Retrieves external information for research workflows.
-- **Prompt Management:** Maintains specialized instructions for individual agents.
-- **Pydantic Contracts:** Defines structured agent inputs and outputs.
-- **Evidence Management:** Preserves supporting sources and research provenance.
-- **Orchestration Layer:** Coordinates agent execution and data flow.
-- **Configuration Management:** Handles application configuration and provider settings.
-- **Error Handling:** Manages failures, execution states, and partial results.
+- **Zero-Fabrication Guardrails:** External search snippets are treated as evidence candidates, never assumed facts. Unsupported findings are filtered or explicitly marked as analytical inferences/assumptions.
+- **Readable Publisher-Domain Citations:** The UI converts internal `csrc_*` references into clickable publisher-domain pills (e.g., `grandviewresearch.com`, `statista.com`) that open a slide-over **Evidence Drawer** displaying full title, verbatim snippet, validated external URL, reliability tier, and canonical ID.
+- **LLM Provider Resilience:** `LLMFallbackService` routes requests to **Google Gemini** with automatic **Groq** failover, HTTP `Retry-After` handling, timeout-aware failover, JSON normalization/repair, partial structured-output recovery, and sanitized per-attempt telemetry.
+- **CWD-Independent Configuration:** `load_backend_env()` resolves `backend/.env` explicitly relative to `backend/app/config/settings.py`, ensuring consistent API key loading regardless of the launch directory.
 
 ---
 
-## Evaluation Workflow
+## Executive SaaS Frontend & PDF Report Generator
 
-The platform processes a startup idea through the following stages.
+The frontend is built with **Vanilla JavaScript ES Modules**, semantic HTML5, and modular CSS (`styles.css`, `advisor.css`, `dashboard.css`) with zero framework overhead:
 
-| Stage | Operation |
-|---|---|
-| 1 | User submits a startup idea and target geography. |
-| 2 | FastAPI receives the evaluation request. |
-| 3 | LangGraph orchestrates the evaluation workflow. |
-| 4 | Three research agents execute in parallel. |
-| 5 | Research findings and evidence are consolidated. |
-| 6 | Three strategic agents execute in parallel. |
-| 7 | Agent outputs are collected and validated. |
-| 8 | The consolidated evaluation is assembled. |
-| 9 | The structured results are returned to the frontend. |
-| 10 | The founder reviews the evaluation and supporting evidence. |
-
-### Workflow Characteristics
-
-- Two-phase execution.
-- Parallel agent execution within each phase.
-- Shared research context between phases.
-- Independent agent responsibilities.
-- Structured output validation.
-- Error isolation and partial-result handling.
-- Consolidated evaluation response.
-
-**Note:** The deployed evaluation endpoint returns completed execution statuses rather than streaming individual agent progress in real time.
-
----
-
-## Evidence and Reliability
-
-AI-generated business analysis can be misleading when unsupported conclusions are presented as verified facts.
-
-PitchCheck is designed to reduce this problem through structured research and validation.
-
-### Evidence Management
-
-Research findings should retain their supporting source references wherever available.
-
-### Source Grounding
-
-External search results are treated as evidence candidates, not automatically verified facts.
-
-### Structured Validation
-
-Pydantic contracts help ensure that agent outputs conform to expected data structures.
-
-### Confidence and Uncertainty
-
-The evaluation distinguishes between:
-
-- Supported findings.
-- Research-backed observations.
-- Assumptions.
-- Calculated estimates.
-- Missing information.
-- Uncertain conclusions.
-
-### Numerical Reliability
-
-Market estimates use explicit inputs, assumptions, and deterministic calculations wherever applicable.
-
-### Failure Handling
-
-The architecture supports agent-specific failures and partial results rather than requiring every research component to succeed before any useful output can be returned.
+- **Product-Oriented Navigation:** `Full Evaluation`, `Overview`, `Concept Brief`, `Market Opportunity`, `Competitive Landscape`, `Risks & SWOT`, `MVP Roadmap`, `Go-to-Market`, `AI Advisor`, `Export Report`, `Evidence Library`, `Consistency`, and `Diagnostics`.
+- **Summary-First Agent Cards:** Consistent agent headers, semantic status pills (`Succeeded` / `Partial` / `Failed` / `Pending`), KPI summary strips, and collapsible `<details>`/`<summary>` accordions for progressive disclosure.
+- **Data-Driven Visualizations:**
+  - **TAM / SAM / SOM Market Sizing Chart:** Proportional horizontal bar visualization rendering only actual positive values (never fabricating ratios or displaying unavailable tiers as zero).
+  - **3×3 Risk Priority Matrix:** Impact × Likelihood grid plotting only risks with explicit backend coordinates.
+- **Session Persistence:** Completed evaluations are cached in `localStorage` across page reloads, and founders can reopen **AI Advisor** for any persisted `evaluation_id` directly from the main page or via `/?evaluation_id=...`.
+- **Executive PDF Report Export:**
+  - Accessible anytime via the pinned **`Export PDF Report`** button in the sticky topbar or via the **`Export Report`** 9-section checklist tab.
+  - Compiles a dedicated, white-background A4/Letter portrait layout (`#pitchcheck-print-root` + `@media print`) with zero web chrome, clean card pagination, active AI Advisor Q&A, and a final **Appendix — Source Links** containing only clean, deduplicated clickable URLs.
 
 ---
 
@@ -441,112 +245,67 @@ The architecture supports agent-specific failures and partial results rather tha
 
 | Layer | Technologies |
 |---|---|
-| Programming Language | Python |
-| Backend Framework | FastAPI |
-| Agent Orchestration | LangGraph |
-| Data Validation | Pydantic |
-| AI / LLM | Google Gemini, Groq |
-| Web Research | Tavily Search API |
-| Market Calculations | Python |
-| Frontend | HTML5, CSS3, JavaScript ES Modules |
-| Testing | Pytest |
-| Code Quality | Ruff |
-| API Documentation | OpenAPI / Swagger UI |
-| Dependency Management | uv |
-| Version Control | Git, GitHub |
-| Deployment | Render |
-
-### AI Model Integration
-
-The application integrates configurable language model providers.
-
-The provider layer is designed to support:
-
-- Centralized model configuration.
-- Provider-specific execution.
-- Error handling.
-- Fallback policies where configured.
-- Structured generation.
-- Token and execution-budget management.
-
-Provider availability and fallback behavior depend on the configured application environment.
-
-### Web Research Integration
-
-External search services provide information used by the research agents.
-
-Retrieved information is processed and organized before being used in downstream strategic analysis.
+| **Language** | Python 3.11+ |
+| **Backend API** | FastAPI, Uvicorn |
+| **Orchestration** | LangGraph |
+| **Data Validation** | Pydantic v2 |
+| **LLM Providers** | Google Gemini (`google-genai`), Groq (`groq`) |
+| **Web Research** | Tavily Search API (`tavily-python`, `httpx`) |
+| **Persistence** | SQLite (`RunStore` / `completed_evaluations`) |
+| **Frontend** | HTML5, CSS3, Vanilla JavaScript (ES Modules), Web Speech API (`SpeechRecognition` & `speechSynthesis`) |
+| **Testing & Linting** | Pytest, `pytest-asyncio`, Ruff |
+| **Packaging & Env** | `uv`, `python-dotenv`, `pyproject.toml` |
+| **Deployment** | Render |
 
 ---
 
 ## Project Structure
 
-The following structure represents the main architectural organization. Individual modules may evolve as development progresses.
-
 ```text
 AI-Startup-Idea-Validator/
-│
 ├── backend/
+│   ├── .env.example
 │   ├── app/
-│   │   │
-│   │   ├── main.py
-│   │   │
+│   │   ├── main.py                         # FastAPI routes (v1/v2 evaluations, Advisor, health, static mount)
+│   │   ├── staging_main.py                 # App lifecycle, SQLite store, frontend StaticFiles mount
 │   │   ├── agents/
-│   │   │   ├── web_search/
-│   │   │   ├── market_analysis/
-│   │   │   ├── competitor_analysis/
-│   │   │   ├── swot_risk/
-│   │   │   ├── mvp_recommendation/
-│   │   │   └── gtm_strategy/
-│   │   │
-│   │   ├── api/
-│   │   │   └── routes/
-│   │   │
-│   │   ├── orchestrator/
-│   │   │
-│   │   ├── pipeline/
-│   │   │
-│   │   ├── providers/
-│   │   │
-│   │   ├── schemas/
-│   │   │
-│   │   ├── services/
-│   │   │
-│   │   ├── prompts/
-│   │   │
-│   │   ├── config/
-│   │   │
-│   │   └── utils/
-│   │
-│   └── tests/
-│       ├── api/
-│       ├── agents/
-│       ├── pipeline/
-│       ├── providers/
-│       └── schemas/
-│
+│   │   │   ├── web_search/                 # Agent 01 — Startup Idea Research
+│   │   │   ├── market_analysis/            # Agent 02 — Market Sizing, Classifier, Extractor
+│   │   │   ├── competitor_analysis/        # Agent 03 — Competitor Discovery & Grounding
+│   │   │   ├── swot_risk/                  # Agent 04 — SWOT & Risk Analysis
+│   │   │   ├── mvp_recommendation/         # Agent 05 — MVP Roadmap
+│   │   │   ├── gtm_strategy/               # Agent 06 — Go-To-Market Strategy
+│   │   │   ├── startup_advisor/            # Agent 07 — Dual-Mode AI Startup Advisor
+│   │   │   ├── final_evaluation/           # Final Composer & Cross-Agent Consistency
+│   │   │   └── orchestrator/               # Submission & orchestration schemas
+│   │   ├── config/                         # Settings & CWD-independent backend/.env loader
+│   │   ├── core/                           # Error handlers & HTTP envelopes
+│   │   ├── graph/                          # LangGraph builder, nodes, aggregator, phase2_digest, grounding
+│   │   ├── pipeline/                       # SQLite RunStore & completed_evaluations persistence
+│   │   ├── providers/                      # Gemini, Groq, Tavily, LLMFallbackService, structured_output, budgets
+│   │   ├── schemas/                        # Shared Pydantic models & diagnostics
+│   │   └── services/                       # input_validator, geography, shared_research, deduplication
+│   └── tests/                              # 1,069+ unit & integration tests (agents, graph, providers, api)
 ├── frontend/
-│   ├── index.html
+│   ├── index.html                          # Main SPA shell & sticky topbar
+│   ├── favicon.svg / favicon.ico           # PitchCheck brand favicons
 │   ├── css/
-│   │   └── styles.css
-│   │
-│   └── js/
-│       ├── config.js
-│       ├── dom.js
-│       ├── api.js
-│       ├── state.js
-│       ├── render.js
-│       └── app.js
-│
-├── docs/
-│
-├── agile/
-│
-├── .github/
-│   └── workflows/
-│
+│   │   ├── styles.css                      # Core editorial design system
+│   │   ├── advisor.css                     # Agent 07 dual-mode chat & voice styles
+│   │   └── dashboard.css                   # Executive SaaS components, Evidence Drawer & @media print PDF layout
+│   ├── js/
+│   │   ├── bootstrap.js / runtime-config.js / config.js
+│   │   ├── api.js / advisor-api.js         # Evaluation & Advisor API clients
+│   │   ├── state.js / app.js / health.js   # State management & controller
+│   │   ├── dom.js / ui_components.js       # Safe DOM helpers, Evidence Drawer, Charts, Risk Matrix
+│   │   ├── render_workspace.js             # Two-phase execution status view
+│   │   ├── render_report.js                # Master report orchestrator & navigation
+│   │   ├── render_research.js              # Concept Brief, Market Opportunity & Competitive Landscape
+│   │   ├── render_strategy.js              # Risks & SWOT, MVP Roadmap & Go-to-Market
+│   │   ├── advisor.js / advisor-voice.js   # Agent 07 UI & modular browser speech controller
+│   │   └── render_pdf_report.js            # 9-section print-ready Executive PDF Report generator
+│   └── tests/                              # Frontend Node test suite
 ├── .env.example
-├── .gitignore
 ├── pyproject.toml
 ├── uv.lock
 ├── README.md
@@ -555,75 +314,55 @@ AI-Startup-Idea-Validator/
 
 ---
 
-## Getting Started
-
-Follow these instructions to run PitchCheck locally.
+## Getting Started (Local Setup)
 
 ### Prerequisites
 
-Make sure you have:
-
-- Python 3.11 or later.
-- Git.
-- uv package manager.
-- Google Gemini API key.
-- Groq API key, if using the configured Groq provider.
-- Tavily API key, if using Tavily for web research.
+- **Python 3.11+**
+- **Git**
+- **uv** (or standard `pip` / `venv`)
+- API keys for **LIVE** research mode (optional for **DEMO** mode):
+  - `GEMINI_API_KEY` (Google AI Studio)
+  - `GROQ_API_KEY` (Groq Console — automatic fallback)
+  - `TAVILY_API_KEY` (Tavily Search API)
 
 ### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/varada2404-web/AI-Startup-Idea-Validator.git
-```
-
-```bash
 cd AI-Startup-Idea-Validator
 ```
 
-### 2. Create a Virtual Environment
+### 2. Create Virtual Environment & Install Dependencies
 
-**Windows PowerShell:**
-
-```powershell
-python -m venv .venv
-```
-
-Activate the environment:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-### 3. Install Dependencies
-
-Using uv:
+Using `uv` (recommended):
 
 ```bash
 uv sync
 ```
 
-### 4. Configure Environment Variables
+Or using standard Python `venv` (Windows PowerShell):
 
-Create a local `.env` file using `.env.example` as the reference.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
 
-Configure the API credentials required by your selected providers.
+### 3. Configure Environment Variables
 
-Example:
+Create `backend/.env` using `backend/.env.example` (or `.env.example`) as a template:
 
 ```env
+APP_MODE=live
 GEMINI_API_KEY=your_gemini_api_key
 GROQ_API_KEY=your_groq_api_key
 TAVILY_API_KEY=your_tavily_api_key
 ```
 
-**Important:**
+> **Security Note:** Never commit `.env` files or real API keys. Set `APP_MODE=demo` if you want to run locally with deterministic fixture data and zero external API usage.
 
-- Use the exact environment variable names expected by the application.
-- Never hardcode API credentials.
-- Never commit `.env` files or actual API keys.
-- Configure additional variables required by the current deployment and provider settings.
-
-### 5. Start the Backend
+### 4. Start the Application
 
 From the repository root:
 
@@ -631,269 +370,124 @@ From the repository root:
 python -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
-### 6. Open the Application
+### 5. Open PitchCheck.ai
 
-Frontend:
-
-```text
-http://127.0.0.1:8000
-```
-
-Swagger API documentation:
-
-```text
-http://127.0.0.1:8000/docs
-```
+- **Web Application:** `http://127.0.0.1:8000`
+- **Swagger UI (OpenAPI Docs):** `http://127.0.0.1:8000/docs`
+- **Health Check:** `http://127.0.0.1:8000/api/v1/health`
 
 ---
 
-## API Documentation
-
-PitchCheck exposes its evaluation functionality through REST APIs powered by FastAPI.
-
-### Primary Evaluation Endpoint
+## API Reference
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/v2/evaluations` | Execute the complete six-agent startup evaluation. |
+| `GET` | `/api/v1/health` | Service health, active mode (`LIVE` / `DEMO`), and provider readiness. |
+| `POST` | `/api/v2/evaluations/validate` | Deterministic pre-flight input validation (idea, geography, customer). |
+| `POST` | `/api/v2/evaluations` | Run the full six-agent two-phase evaluation and persist the result. |
+| `POST` | `/api/v1/evaluations/{evaluation_id}/advisor/session` | Load a persisted evaluation and generate the Agent 07 initial brief (`GO`/`VALIDATE`/`PIVOT`, risks, MVP focus, 30-day plan). |
+| `POST` | `/api/v1/evaluations/{evaluation_id}/advisor/message` | Ask a grounded follow-up question to Agent 07 (returns `text_response`, `spoken_response`, `action_items`, and verified `evidence_sources`). |
 
-### Example Request
+### Example Evaluation Request (`POST /api/v2/evaluations`)
 
 ```json
 {
-  "idea": "An AI-powered platform for independent retailers",
-  "target_geography": "India",
-  "target_customer": "Independent retail store owners",
-  "run_id": "unique-evaluation-run-id"
+  "idea": "An on-demand B2B laundry and linen management platform for boutique hotels and hostels with automated pickup scheduling and per-kg pricing.",
+  "target_geography": "India (primary launch focus: Mysuru, Bengaluru, and Surat)",
+  "target_customer": "Boutique hotel and hostel operators managing 15–80 rooms"
 }
 ```
 
-`target_customer` is optional. The `run_id` is generated for the evaluation request.
-
-### Example Workflow
-
-```text
-POST /api/v2/evaluations
-          |
-          v
-   Input Validation
-          |
-          v
-   Research Phase
-          |
-          v
- Evidence Aggregation
-          |
-          v
-   Strategy Phase
-          |
-          v
- Consolidated Evaluation
-          |
-          v
-    Structured Response
-```
-
-### Interactive API Documentation
-
-Explore the complete API specification, request schemas, and registered routes:
-
-**[Swagger UI — PitchCheck API](https://pitchcheck-ai.onrender.com/docs)**
-
-For local development, use:
-
-```text
-http://127.0.0.1:8000/docs
-```
+> **Note on URL Encoding:** Evaluation IDs containing colons (e.g., `eval:pitch-...`) must be URL-encoded (`encodeURIComponent`) when calling the Agent 07 endpoints.
 
 ---
 
-## Testing and Code Quality
+## Testing & Code Quality
 
-PitchCheck uses Pytest for backend testing and Ruff for Python linting.
-
-### Run Backend Tests
+### Backend Test Suite (Pytest)
 
 ```bash
-python -m pytest backend/tests -v -m "not live"
+python -m pytest -m "not live" -q
 ```
 
-The command excludes tests marked as `live`, which may require external provider credentials or network access.
-
-### Run Ruff
+### Python Linting (Ruff)
 
 ```bash
 python -m ruff check .
 ```
 
-### Check Frontend JavaScript Syntax
+### Frontend Module Syntax Check
 
 ```bash
 node --check frontend/js/app.js
+node --check frontend/js/render_report.js
+node --check frontend/js/render_pdf_report.js
 ```
-
-Repeat the syntax check for other JavaScript modules when modifying the frontend.
-
-### Testing Philosophy
-
-The testing strategy focuses on:
-
-- Agent-specific behavior.
-- Input and output contracts.
-- API request and response validation.
-- Orchestration and graph-state transitions.
-- Provider failure handling.
-- Evidence validation.
-- Partial-result handling.
-- Frontend integration.
 
 ---
 
 ## Deployment
 
-PitchCheck.ai is deployed using Render.
+PitchCheck.ai is deployed on **Render** (`https://pitchcheck-ai.onrender.com`), with FastAPI serving both the REST API and the static frontend assets.
 
-**Production Application:**
-
-https://pitchcheck-ai.onrender.com
-
-### Deployment Configuration
-
-The deployment requires:
-
-1. A connected GitHub repository.
-2. Python runtime and application dependencies.
-3. Configured environment variables.
-4. Backend startup configuration.
-5. Valid AI provider credentials.
-6. Configured external research services.
-
-The application is served through its FastAPI backend, which also serves the frontend.
-
-### Production API
-
-```text
-https://pitchcheck-ai.onrender.com/api/v2/evaluations
-```
-
-### Production API Documentation
-
-```text
-https://pitchcheck-ai.onrender.com/docs
-```
+Required production environment variables:
+- `APP_MODE` (`live` or `demo`)
+- `GEMINI_API_KEY`
+- `GROQ_API_KEY`
+- `TAVILY_API_KEY`
 
 ---
 
 ## Design Principles
 
-PitchCheck is built around the following engineering principles.
-
-**1. Evidence over assumptions**
-
-Research findings should be supported by relevant sources wherever possible.
-
-**2. Specialization over monolithic AI**
-
-Each agent has a clearly defined responsibility, input contract, and output structure.
-
-**3. Research before strategy**
-
-Strategic recommendations should be based on consolidated research rather than unsupported assumptions.
-
-**4. Deterministic calculations over fabricated numbers**
-
-Numerical estimates should come from transparent calculations and explicit assumptions.
-
-**5. Modularity over tight coupling**
-
-Agents, providers, schemas, and orchestration components should remain independently maintainable.
-
-**6. Transparency over exaggerated confidence**
-
-Missing evidence, uncertainty, assumptions, and limitations should remain visible.
-
-**7. Reliability over superficial AI output**
-
-Structured validation, controlled execution, and error handling are fundamental parts of the system.
+1. **Evidence over assumptions:** External findings retain canonical source provenance and are clearly separated from model inferences.
+2. **Specialization over monolithic prompts:** Each of the 7 agents owns a well-defined contract, prompt, and validation schema.
+3. **Deterministic math over fabricated estimates:** TAM/SAM/SOM sizing and conflict detection execute in Python, never via unconstrained LLM arithmetic.
+4. **Graceful degradation:** Partial agent outputs, provider failovers, structured-output repair, and Agent 07's deterministic local fallback ensure founders still receive transparent, actionable output under provider turbulence.
+5. **Executive clarity:** Progressive disclosure, readable publisher-domain citations, and print-ready PDF exports turn complex multi-agent telemetry into an investor- and founder-friendly brief.
 
 ---
 
 ## Roadmap
 
-PitchCheck is designed to evolve into a comprehensive startup decision-intelligence platform.
-
-| Component | Scope |
+| Component | Status |
 |---|---|
-| Agent 1 — Idea Research | Implemented |
-| Agent 2 — Market Analysis | Implemented |
-| Agent 3 — Competitor Analysis | Implemented |
-| Agent 4 — SWOT and Risk | Implemented |
-| Agent 5 — MVP Recommendation | Implemented |
-| Agent 6 — Go-To-Market | Implemented |
-| Two-Phase Agent Orchestration | Implemented |
-| Evidence Aggregation | Implemented |
-| Structured Agent Contracts | Implemented |
-| Unified Evaluation API | Implemented |
-| Interactive Evaluation Workspace | Implemented |
-| Advanced Evaluation Scoring | Future enhancement |
-| Historical Evaluation Comparison | Future enhancement |
-| Exportable Evaluation Reports | Future enhancement |
-| Continuous Market Monitoring | Future enhancement |
+| Agent 01 — Startup Idea Research (`Concept Brief`) | Implemented |
+| Agent 02 — Market Analysis & Deterministic TAM/SAM/SOM | Implemented |
+| Agent 03 — Competitor Discovery & Grounding | Implemented |
+| Agent 04 — SWOT, Risk Registers & 3×3 Risk Matrix | Implemented |
+| Agent 05 — MVP Roadmap & 4-Tier Prioritization | Implemented |
+| Agent 06 — Go-To-Market & Pricing Analysis | Implemented |
+| Two-Phase LangGraph Orchestration & Canonical Evidence Library | Implemented |
+| Pre-Flight Input Validation & Flexible Geography Support | Implemented |
+| Gemini → Groq Fallback, Retry & Structured-Output Repair | Implemented |
+| Agent 07 — Dual-Mode AI Startup Advisor (Voice + Text) | Implemented |
+| Executive SaaS Frontend & Slide-Over Evidence Drawer | Implemented |
+| Executive PDF Report Generator (9-Section Print Export) | Implemented |
+| Historical Multi-Idea Comparison Dashboard | Planned |
+| Cloud-Hosted STT/TTS Voice Backend Integration | Planned |
 
 ---
 
 ## Limitations
 
-PitchCheck provides AI-assisted startup evaluation, not guaranteed business outcomes.
-
-- Research coverage depends on the availability and quality of external information.
-- Market estimates depend on available data and stated assumptions.
-- Competitor identification may not capture every market participant.
-- Strategic recommendations require independent business judgment.
-- AI-generated outputs can contain inaccuracies despite validation and grounding mechanisms.
-- Provider availability, rate limits, and deployment configuration can affect execution.
-
-Founders should independently verify important business, financial, and market decisions.
+PitchCheck.ai provides AI-assisted startup research and decision support—not guaranteed commercial outcomes.
+- Web research coverage depends on publicly indexed sources returned by the search provider.
+- Indicative market-size estimates rely on retrieved secondary/industry reports and should be independently audited before financial modeling.
+- Browser-native voice recognition (`SpeechRecognition`) depends on browser support (best experienced in Chrome/Edge) and microphone permissions; Text Mode is always available as a fallback.
 
 ---
 
-## Contributing
+## Contributing & License
 
-Contributions, suggestions, and improvements are welcome.
+Contributions, bug reports, and feature suggestions are welcome via pull requests. Please ensure `python -m ruff check .` and `python -m pytest -m "not live"` pass before submitting, and never commit `.env` files or API keys.
 
-To contribute:
-
-1. Fork the repository.
-2. Create a feature branch.
-3. Implement your changes.
-4. Add or update relevant tests.
-5. Run the test suite and lint checks.
-6. Submit a pull request with a clear description of your changes.
-
-Please avoid committing API keys, environment files, or other sensitive information.
-
----
-
-## License
-
-This project is distributed under the license specified in the repository's `LICENSE` file.
-
----
-
-## Project Links
-
-| Resource | Link |
-|---|---|
-| Live Application | [PitchCheck.ai](https://pitchcheck-ai.onrender.com) |
-| GitHub Repository | [AI-Startup-Idea-Validator](https://github.com/varada2404-web/AI-Startup-Idea-Validator) |
-| API Documentation | [Swagger UI](https://pitchcheck-ai.onrender.com/docs) |
+Distributed under the license specified in [LICENSE](LICENSE).
 
 ---
 
 <p align="center">
-  <strong>PitchCheck.ai</strong>
+  <strong>PitchCheck.ai</strong> — Built during the <strong>Infosys Springboard Virtual Internship 0.7</strong>
   <br>
   From startup ideas to evidence-backed opportunities.
-  <br><br>
-  Built with Python, AI, research, and a multi-agent architecture.
 </p>
