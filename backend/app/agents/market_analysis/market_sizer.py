@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
-import hashlib
 from dataclasses import dataclass
 from statistics import median
 
@@ -80,14 +80,20 @@ def _validate_direct_inputs(
     for role, (value, unit, currency) in expected.items():
         item = actual[role]
         if not math.isclose(float(item.value), float(value), rel_tol=1e-12, abs_tol=0.0):
-            raise ValueError(f"Structured input {role!r} value does not match calculation argument.")
+            raise ValueError(
+                f"Structured input {role!r} value does not match calculation argument."
+            )
         if item.unit.casefold() != unit.casefold():
             raise ValueError(f"Structured input {role!r} unit does not match calculation argument.")
         if (item.currency or "").upper() != (currency or "").upper():
-            raise ValueError(f"Structured input {role!r} currency does not match calculation argument.")
+            raise ValueError(
+                f"Structured input {role!r} currency does not match calculation argument."
+            )
         expected_geography = (geography_by_role or {}).get(role, geography)
         if item.geography and item.geography.casefold() != expected_geography.casefold():
-            raise ValueError(f"Structured input {role!r} geography does not match calculation scope.")
+            raise ValueError(
+                f"Structured input {role!r} geography does not match calculation scope."
+            )
         if item.eligibility_status != "eligible":
             raise ValueError(f"Structured input {role!r} is not eligible.")
     return provided
@@ -257,7 +263,10 @@ def market_definition_signature_from_text(
 
 
 _MARKET_SCOPE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:equipment|machinery|hardware|machines?|appliances?)\b", re.I), "scope_equipment"),
+    (
+        re.compile(r"\b(?:equipment|machinery|hardware|machines?|appliances?)\b", re.I),
+        "scope_equipment",
+    ),
     (re.compile(r"\b(?:commercial|industrial|institutional)\b", re.I), "scope_commercial"),
     (re.compile(r"\b(?:residential|household|domestic|consumer)\b", re.I), "scope_residential"),
     (re.compile(r"\b(?:dry[- ]?cleaning)\b", re.I), "scope_dry_cleaning"),
@@ -712,9 +721,9 @@ def _detect_value_discrepancies(
             max_scaled, max_unit = _format_monetary_amount(max_val, currency)
             source_list = ", ".join(_dedupe_ids([sf.source_id for sf in definition_facts]))
             discrepancies.append(
-                f"Retrieved {scope_label} market size estimates in {currency} diverge significantly "
-                f"(range: {min_scaled} {min_unit} to {max_scaled} {max_unit} across {source_list}); "
-                "deterministic median was used as the baseline."
+                f"Retrieved {scope_label} market size estimates in {currency} diverge "
+                f"significantly (range: {min_scaled} {min_unit} to {max_scaled} {max_unit} "
+                f"across {source_list}); deterministic median was used as the baseline."
             )
     return discrepancies
 
@@ -960,9 +969,6 @@ class MarketSizer:
         )
         provided = provided_inputs
         breakdown.estimation_inputs = provided
-        tam_roles = {"customer_count", "annual_revenue_per_customer", "spending_or_arpu"}
-        sam_roles = tam_roles | {"serviceable_customer_count", "serviceable_share"}
-        som_roles = sam_roles | {"obtainable_customer_count", "obtainable_share"}
         roles_by_label = {
             "tam": {"customer_count", "annual_revenue_per_customer"},
             "sam": {"annual_revenue_per_customer"},
@@ -981,7 +987,11 @@ class MarketSizer:
             roles_by_label["som"] = {"annual_revenue_per_customer", "obtainable_customer_count"}
         if "obtainable_share" in expected_inputs:
             roles_by_label["som"].add("obtainable_share")
-        for label, estimate in (("tam", breakdown.tam), ("sam", breakdown.sam), ("som", breakdown.som)):
+        for label, estimate in (
+            ("tam", breakdown.tam),
+            ("sam", breakdown.sam),
+            ("som", breakdown.som),
+        ):
             estimate.formula_id = f"bottom_up_{label}" if estimate.value is not None else None
             estimate.formula_description = estimate.calculation
             estimate.input_ids = (
@@ -1188,9 +1198,18 @@ class MarketSizer:
         roles_by_label = {
             "tam": {"market_size"},
             "sam": {"market_size", "serviceable_market_size", "serviceable_share"},
-            "som": {"market_size", "serviceable_market_size", "serviceable_share", "obtainable_share"},
+            "som": {
+                "market_size",
+                "serviceable_market_size",
+                "serviceable_share",
+                "obtainable_share",
+            },
         }
-        for label, estimate in (("tam", breakdown.tam), ("sam", breakdown.sam), ("som", breakdown.som)):
+        for label, estimate in (
+            ("tam", breakdown.tam),
+            ("sam", breakdown.sam),
+            ("som", breakdown.som),
+        ):
             estimate.formula_id = f"top_down_{label}" if estimate.value is not None else None
             estimate.formula_description = estimate.calculation
             estimate.input_ids = (
@@ -1247,7 +1266,9 @@ class MarketSizer:
         currency, currency_conflict = _select_currency(reliable_evidence, preferred_currency)
         estimation_inputs: list[MarketSizingInput] = []
         input_id_by_fact: dict[tuple[str, str, str, float, int], str] = {}
-        market_size_records: list[tuple[str, MarketEvidenceItem, _SourcedFact, MarketSizingInput]] = []
+        market_size_records: list[
+            tuple[str, MarketEvidenceItem, _SourcedFact, MarketSizingInput]
+        ] = []
         for item in evidence:
             for occurrence_index, fact in enumerate(item.numeric_facts):
                 eligible = item.reliability not in ineligible_reliabilities and (
@@ -1255,12 +1276,22 @@ class MarketSizer:
                     and fact.normalized_value is not None and fact.normalized_value > 0
                     and bool(fact.raw_excerpt.strip())
                 )
-                reason = None if eligible else (
-                    "source reliability is unverified"
-                    if item.reliability == EvidenceReliability.UNVERIFIED
-                    else "source reliability is customer_signal (retained for qualitative context, excluded from direct quantitative sizing)"
-                    if item.reliability == EvidenceReliability.CUSTOMER_SIGNAL
-                    else "missing traceable source ID, positive normalized value, or supporting excerpt"
+                reason = (
+                    None
+                    if eligible
+                    else (
+                        "source reliability is unverified"
+                        if item.reliability == EvidenceReliability.UNVERIFIED
+                        else (
+                            "source reliability is customer_signal (retained for qualitative "
+                            "context, excluded from direct quantitative sizing)"
+                        )
+                        if item.reliability == EvidenceReliability.CUSTOMER_SIGNAL
+                        else (
+                            "missing traceable source ID, positive normalized value, "
+                            "or supporting excerpt"
+                        )
+                    )
                 )
                 seed = "|".join((item.source_id, fact.metric_type.value, fact.raw_excerpt,
                                  str(fact.value), str(fact.unit), str(fact.currency),
@@ -1291,10 +1322,14 @@ class MarketSizer:
                         else fact.value
                     ),
                     unit=(
-                        "base_currency_units" if fact.metric_type == NumericMetricType.MARKET_SIZE
-                        else "customers" if fact.metric_type == NumericMetricType.CUSTOMER_COUNT
-                        else "currency_per_year" if fact.metric_type == NumericMetricType.SPENDING_OR_ARPU
-                        else "ratio" if fact.metric_type == NumericMetricType.MARKET_SHARE
+                        "base_currency_units"
+                        if fact.metric_type == NumericMetricType.MARKET_SIZE
+                        else "customers"
+                        if fact.metric_type == NumericMetricType.CUSTOMER_COUNT
+                        else "currency_per_year"
+                        if fact.metric_type == NumericMetricType.SPENDING_OR_ARPU
+                        else "ratio"
+                        if fact.metric_type == NumericMetricType.MARKET_SHARE
                         else fact.unit
                     ),
                     original_value=fact.value,
@@ -1303,7 +1338,9 @@ class MarketSizer:
                     currency=fact.currency,
                     geography=fact.geography or item.geography,
                     fact_geography=fact.geography,
-                    reporting_period=(fact.forecast_period or (str(fact.year) if fact.year else None)),
+                    reporting_period=(
+                        fact.forecast_period or (str(fact.year) if fact.year else None)
+                    ),
                     source_id=item.source_id,
                     source_url=item.url,
                     source_title=item.title or None,
@@ -1323,7 +1360,7 @@ class MarketSizer:
         pricing_assumption_id = None
         if pricing_hint_annual is not None:
             pricing_assumption_id = "msi_" + hashlib.sha256(
-                f"user_pricing_hint|{currency}|{pricing_hint_annual}".encode("utf-8")
+                f"user_pricing_hint|{currency}|{pricing_hint_annual}".encode()
             ).hexdigest()[:20]
             estimation_inputs.append(MarketSizingInput(
                 input_id=pricing_assumption_id, role="annual_revenue_per_customer",
@@ -1350,7 +1387,6 @@ class MarketSizer:
                 for ids in (exact_input_ids or {}).values()
                 for iid in ids
             }
-            target_lower = target_geography.casefold()
             individually_valid: list[tuple[str, _SourcedFact, MarketSizingInput]] = []
             for input_id, item, sf, sizing_input in market_size_records:
                 fact = sf.fact
@@ -1482,7 +1518,11 @@ class MarketSizer:
                         )
 
             breakdown.estimation_inputs = estimation_inputs
-            for label, estimate in (("tam", breakdown.tam), ("sam", breakdown.sam), ("som", breakdown.som)):
+            for label, estimate in (
+                ("tam", breakdown.tam),
+                ("sam", breakdown.sam),
+                ("som", breakdown.som),
+            ):
                 estimate.formula_id = (
                     f"{estimate.method.value}_{label}" if estimate.value is not None else None
                 )
@@ -1509,7 +1549,6 @@ class MarketSizer:
             """Summarize the first applicable sizing exclusion once per market-size fact."""
             exclusions: dict[str, int] = {}
             cohort_candidates: list[_SourcedFact] = []
-            target_lower = target_geography.casefold()
             for item in evidence:
                 for occurrence_index, fact in enumerate(item.numeric_facts):
                     if fact.metric_type != NumericMetricType.MARKET_SIZE:
@@ -1719,7 +1758,11 @@ class MarketSizer:
                 )
                 return attach_lineage(
                     breakdown,
-                    {"tam": _dedupe_ids(tam_input_ids), "sam": _dedupe_ids(sam_input_ids), "som": []},
+                    {
+                        "tam": _dedupe_ids(tam_input_ids),
+                        "sam": _dedupe_ids(sam_input_ids),
+                        "som": [],
+                    },
                 )
         # 2. Otherwise use top-down when published market size baselines exist.
         if size_facts:
@@ -1844,7 +1887,10 @@ class MarketSizer:
                         currency=currency,
                         reason=(
                             exclusion_summary
-                            or "No eligible global or target-geography market-size evidence was found."
+                            or (
+                                "No eligible global or target-geography market-size "
+                                "evidence was found."
+                            )
                         ),
                     ),
                     sam=_unavailable_estimate(geography=target_geography, currency=currency,
@@ -1922,7 +1968,10 @@ class MarketSizer:
             if len(tam_values) >= 2:
                 lo_v, lo_u = _format_monetary_amount(min(tam_values), currency)
                 hi_v, hi_u = _format_monetary_amount(max(tam_values), currency)
-                tam_range_note = f" (indicative range across {len(tam_values)} sources: {currency} {lo_v} {lo_u} – {hi_v} {hi_u})"
+                tam_range_note = (
+                    f" (indicative range across {len(tam_values)} sources: "
+                    f"{currency} {lo_v} {lo_u} – {hi_v} {hi_u})"
+                )
 
             tam_assumption_line = (
                 f"Indicative estimate (secondary/industry reports, not independently audited): "

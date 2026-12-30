@@ -1096,7 +1096,9 @@ class TestMVPRecommendationAgentExecution:
                 fallback_reason="invalid_output"),
         ))
         service.generate_structured.side_effect = AssertionError("sync router was called")
-        response = await MVPRecommendationAgent(mode="live", llm_service=service).arun(research_input)
+        response = await MVPRecommendationAgent(mode="live", llm_service=service).arun(
+            research_input
+        )
         assert response.execution_status == "succeeded"
         assert response.execution_metadata.provider == "groq"
         assert response.execution_metadata.fallback_used is True

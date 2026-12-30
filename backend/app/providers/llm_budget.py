@@ -855,7 +855,7 @@ class BoundedStructuredLLMProvider:
                         raise
                 finally:
                     _ACTIVE_PROVIDER_ATTEMPT.reset(attempt_token)
-        except BaseException as exc:
+        except BaseException:
             if attempt_details["permit_wait_ms"] is None:
                 attempt_details["permit_wait_ms"] = max(
                     0, round((time.perf_counter() - permit_started) * 1000)

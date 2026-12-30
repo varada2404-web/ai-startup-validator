@@ -70,6 +70,7 @@ from app.agents.competitor_analysis.schemas import (
     EvidenceSource,
     SourceOccurrence,
 )
+from app.agents.market_analysis.market_sizer import market_definition_signature_from_text
 from app.agents.market_analysis.schemas import (
     EvidenceReliability,
     ExtractedNumericFact,
@@ -79,7 +80,6 @@ from app.agents.market_analysis.schemas import (
     MarketSizeEstimate,
     NumericMetricType,
 )
-from app.agents.market_analysis.market_sizer import market_definition_signature_from_text
 from app.agents.orchestrator.schemas import AgentError, AgentStatus
 from app.graph.contracts import (
     AgentExecutionSummary,
@@ -1650,7 +1650,13 @@ def _detect_conflicts(
         comparable_groups.setdefault(key, []).append(claim)
 
     # 1. Comparable numeric divergences across >= 2 distinct canonical sources.
-    for (metric_val, norm_geo, period, curr, _market_definition), group in comparable_groups.items():
+    for (
+        metric_val,
+        norm_geo,
+        period,
+        curr,
+        _market_definition,
+    ), group in comparable_groups.items():
         distinct_sources = _dedupe_strings(
             [sid for c in group for sid in c.canonical_source_ids]
         )

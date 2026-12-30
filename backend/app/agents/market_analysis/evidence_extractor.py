@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import math
 import re
+from datetime import UTC, datetime
 
 from app.agents.market_analysis.schemas import (
     EvidenceReliability,
@@ -21,13 +21,20 @@ from app.agents.market_analysis.schemas import (
 )
 from app.services.geography import (
     COMPILED_GEOGRAPHY_PATTERNS as _COMPILED_GEOGRAPHY_PATTERNS,
+)
+from app.services.geography import (
     GEOGRAPHY_ALIAS_LOOKUP as _GEOGRAPHY_ALIAS_LOOKUP,
-    GEOGRAPHY_REGISTRY as _GEOGRAPHY_REGISTRY,
+)
+from app.services.geography import (
     classify_geography_level,
-    compile_geography_regex as _compile_geography_regex,
     is_broader_geography,
-    normalize_geography_key as _normalize_geography_key,
     normalize_geography_name,
+)
+from app.services.geography import (
+    compile_geography_regex as _compile_geography_regex,
+)
+from app.services.geography import (
+    normalize_geography_key as _normalize_geography_key,
 )
 
 _KNOWN_PUBLISHERS: dict[str, tuple[str, EvidenceReliability]] = {
@@ -441,7 +448,11 @@ def _detect_geography(
     def custom_geo_pattern(value: str) -> re.Pattern[str]:
         parts = re.split(r"[\s.-]+", value.strip())
         body = r"[\s.-]+".join(re.escape(part) for part in parts if part)
-        return re.compile(rf"(?<![\w]){body}(?![\w])", re.IGNORECASE) if body else re.compile(r"(?!)")
+        return (
+            re.compile(rf"(?<![\w]){body}(?![\w])", re.IGNORECASE)
+            if body
+            else re.compile(r"(?!)")
+        )
 
     target = target_geography.strip()
     target_entry = _GEOGRAPHY_ALIAS_LOOKUP.get(_normalize_geography_key(target))
@@ -470,7 +481,10 @@ def _detect_geography(
         kinds = {label for _, _, label in mentions}
         return next(iter(kinds)) if len(kinds) == 1 else None
     center = (start + (end if end is not None else start)) / 2
-    distances = [(min(abs(center - left), abs(center - right)), label) for left, right, label in mentions]
+    distances = [
+        (min(abs(center - left), abs(center - right)), label)
+        for left, right, label in mentions
+    ]
     nearest = min(distance for distance, _ in distances)
     labels = {label for distance, label in distances if distance == nearest}
     return next(iter(labels)) if len(labels) == 1 else None
@@ -493,8 +507,10 @@ def classify_geography_match(
     item_geography: str | None,
     target_geography: str,
 ) -> GeographyMatchStatus:
-    """Distinguish explicit match, mismatch, unspecified, broader, and context-inferred geography."""
-    target_norm = (normalize_geography_name(target_geography) or target_geography.strip()).casefold()
+    """Distinguish explicit match, mismatch, unspecified, broader, and inferred geography."""
+    target_norm = (
+        normalize_geography_name(target_geography) or target_geography.strip()
+    ).casefold()
     if fact_geography and fact_geography.strip():
         fact_norm = (normalize_geography_name(fact_geography) or fact_geography.strip()).casefold()
         if fact_norm == target_norm:
@@ -521,7 +537,11 @@ def _short_excerpt(
     left = max(0, clean_start - max(0, (width - (clean_end - clean_start)) // 2))
     left = min(left, max(0, len(cleaned) - width))
     right = min(len(cleaned), left + width)
-    return ("..." if left else "") + cleaned[left:right].strip() + ("..." if right < len(cleaned) else "")
+    return (
+        ("..." if left else "")
+        + cleaned[left:right].strip()
+        + ("..." if right < len(cleaned) else "")
+    )
 
 
 _MARKET_CONTEXT_BEFORE_RE = re.compile(
@@ -548,7 +568,9 @@ def _has_market_size_context(sentence: str, start: int, end: int) -> bool:
     relative_end = end - (sentence.find(clause) if clause else 0)
     before = clause[:relative_start]
     after = clause[relative_end:]
-    market_context = _MARKET_CONTEXT_BEFORE_RE.search(before) or _MARKET_CONTEXT_AFTER_RE.search(after)
+    market_context = _MARKET_CONTEXT_BEFORE_RE.search(
+        before
+    ) or _MARKET_CONTEXT_AFTER_RE.search(after)
     if not market_context:
         return False
     local_context = clause[max(0, relative_start - 90):min(len(clause), relative_end + 50)]
@@ -577,7 +599,7 @@ def extract_numeric_facts(
     if not text or not text.strip():
         return []
 
-    # Unambiguous page-level geography from the page title only (never from user's target_geography).
+    # Unambiguous page-level geography from the page title only (never from target_geography).
     unambiguous_title_geo = (
         detect_explicit_geography(page_title, target_geography)
         if page_title and page_title.strip()
@@ -639,7 +661,9 @@ def extract_numeric_facts(
                     normalized_value=value,
                     unit="currency_one_time",
                     currency=currency,
-                    geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                    geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                     year=year,
                     forecast_period=None,
                     raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),
@@ -707,7 +731,9 @@ def extract_numeric_facts(
                     normalized_value=value,
                     unit="percent",
                     currency=None,
-                    geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                    geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                     year=year,
                     forecast_period=forecast_period,
                     raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),
@@ -730,7 +756,9 @@ def extract_numeric_facts(
                         normalized_value=value,
                         unit="percent",
                         currency=None,
-                        geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                        geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                         year=year,
                         forecast_period=forecast_period,
                         raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),
@@ -763,7 +791,9 @@ def extract_numeric_facts(
                     normalized_value=normalized,
                     unit=unit_name,
                     currency=None,
-                    geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                    geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                     year=year,
                     forecast_period=None,
                     raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),
@@ -800,7 +830,9 @@ def extract_numeric_facts(
                     normalized_value=normalized_value,
                     unit=unit_name,
                     currency=currency,
-                    geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                    geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                     year=year,
                     forecast_period=None,
                     raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),
@@ -822,7 +854,9 @@ def extract_numeric_facts(
                     normalized_value=value / 100.0,
                     unit="percent",
                     currency=None,
-                    geography=_detect_geography(sentence, target_geography, match.start(), match.end()),
+                    geography=_detect_geography(
+                        sentence, target_geography, match.start(), match.end()
+                    ),
                     year=year,
                     forecast_period=None,
                     raw_excerpt=_short_excerpt(sentence, start=match.start(), end=match.end()),

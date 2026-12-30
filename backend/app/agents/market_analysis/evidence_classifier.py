@@ -1,4 +1,4 @@
-"""Deterministic 6-tier evidence classification, tier eligibility, conflict comparability, and explanations.
+"""Deterministic 6-tier evidence classification, tier eligibility, and explanations.
 
 Generates every `EvidenceClassificationExplanation` strictly from actual validation
 checks performed on retrieved evidence, keeping four concepts strictly separate:
@@ -19,7 +19,6 @@ from app.agents.market_analysis.evidence_extractor import (
     classify_geography_match,
     normalize_geography_name,
 )
-from app.services.deduplication import near_duplicate
 from app.agents.market_analysis.schemas import (
     ConflictingMarketEstimate,
     EvidenceCalculationUsage,
@@ -39,6 +38,7 @@ from app.agents.market_analysis.schemas import (
     TAMBasisType,
     TierEligibilityAssessment,
 )
+from app.services.deduplication import near_duplicate
 
 _CREDIBLE_RELIABILITIES: frozenset[EvidenceReliability] = frozenset(
     {
@@ -77,7 +77,9 @@ def _explicit_market_definition_key(
     if entry.customer_segment and entry.market_category:
         return (
             entry.customer_segment.strip().casefold(),
-            tuple(sorted(term.strip().casefold() for term in entry.market_category if term.strip())),
+            tuple(
+                sorted(term.strip().casefold() for term in entry.market_category if term.strip())
+            ),
         )
     if entry.market_definition and entry.market_definition.strip():
         return (entry.market_definition.strip().casefold(), ())
@@ -462,9 +464,14 @@ def _assess_tier_eligibility(
     elif entry.reliability == EvidenceReliability.CUSTOMER_SIGNAL:
         common_blocker = (
             "Excluded from direct quantitative TAM/SAM/SOM sizing because source reliability "
-            "is CUSTOMER_SIGNAL (anecdotal community/review feedback retained for qualitative context)."
+            "is CUSTOMER_SIGNAL (anecdotal community/review feedback retained for qualitative "
+            "context)."
         )
-    elif not entry.source_id or not entry.source_id.startswith("SRC") or not (entry.excerpt or "").strip():
+    elif (
+        not entry.source_id
+        or not entry.source_id.startswith("SRC")
+        or not (entry.excerpt or "").strip()
+    ):
         common_blocker = "Excluded because traceable source ID or supporting excerpt is missing."
     elif entry.normalized_value is None or entry.normalized_value <= 0:
         common_blocker = "Excluded because positive normalized numeric value is missing or invalid."
@@ -575,21 +582,30 @@ def _assess_tier_eligibility(
         tam_reason = (
             f"Eligible as a bottom-up TAM input for '{target_geography}'."
             if is_target_geo
-            else f"Requires explicit target-geography ('{target_geography}') match for bottom-up TAM."
+            else (
+                f"Requires explicit target-geography ('{target_geography}') match "
+                "for bottom-up TAM."
+            )
         )
         sam_ok = is_target_geo
         sam_reason = (
             f"Eligible as a bottom-up SAM input for '{target_geography}' when paired with "
             "serviceable customer count or share."
             if is_target_geo
-            else f"Requires explicit target-geography ('{target_geography}') match for bottom-up SAM."
+            else (
+                f"Requires explicit target-geography ('{target_geography}') match "
+                "for bottom-up SAM."
+            )
         )
         som_ok = is_target_geo
         som_reason = (
             f"Eligible as a bottom-up SOM input for '{target_geography}' when paired with "
             "obtainable customer count or share."
             if is_target_geo
-            else f"Requires explicit target-geography ('{target_geography}') match for bottom-up SOM."
+            else (
+                f"Requires explicit target-geography ('{target_geography}') match "
+                "for bottom-up SOM."
+            )
         )
     elif entry.role == NumericMetricType.MARKET_SHARE.value:
         tam_ok = False
@@ -607,7 +623,9 @@ def _assess_tier_eligibility(
         som_ok = False
         som_reason = "Market-share percentage is not treated as an obtainable SOM capture share."
     else:
-        non_sizing_msg = f"Metric role '{entry.role}' is contextual and not a direct TAM/SAM/SOM input."
+        non_sizing_msg = (
+            f"Metric role '{entry.role}' is contextual and not a direct TAM/SAM/SOM input."
+        )
         tam_ok, tam_reason = False, non_sizing_msg
         sam_ok, sam_reason = False, non_sizing_msg
         som_ok, som_reason = False, non_sizing_msg
@@ -779,7 +797,9 @@ def classify_and_explain_all(
             tier_elig.tam_eligible or tier_elig.sam_eligible or tier_elig.som_eligible
         )
         entry.eligible_for_tam_sam_som = any_tier_eligible
-        calc_exclusion = None if any_tier_eligible else (entry.exclusion_detail or entry.exclusion_reason)
+        calc_exclusion = (
+            None if any_tier_eligible else (entry.exclusion_detail or entry.exclusion_reason)
+        )
 
         checks_passed: list[str] = []
         checks_failed: list[str] = []
@@ -802,7 +822,9 @@ def classify_and_explain_all(
 
         if entry.currency:
             if entry.exclusion_code == MarketSizeExclusionReason.CURRENCY_MISMATCH:
-                checks_failed.append(f"currency_mismatch ({entry.currency} vs {breakdown.currency})")
+                checks_failed.append(
+                    f"currency_mismatch ({entry.currency} vs {breakdown.currency})"
+                )
             else:
                 checks_passed.append(f"currency_explicit ({entry.currency})")
         else:
@@ -860,15 +882,17 @@ def classify_and_explain_all(
 
         if entry.reliability in _CREDIBLE_RELIABILITIES:
             checks_passed.append(f"credible_publisher_domain ({entry.reliability.value})")
+            pub_label = ev_item.publisher if ev_item and ev_item.publisher else "recognized domain"
             rel_assessment = (
-                f"Publisher '{ev_item.publisher if ev_item and ev_item.publisher else 'recognized domain'}' "
+                f"Publisher '{pub_label}' "
                 f"is classified as {entry.reliability.value} (source identity credible, though "
                 "primary report methodology is not independently audited)."
             )
         elif entry.reliability == EvidenceReliability.SECONDARY_RESEARCH:
             checks_passed.append("secondary_business_press_source")
+            pub_label = ev_item.publisher if ev_item and ev_item.publisher else "business media"
             rel_assessment = (
-                f"Secondary press source ({ev_item.publisher if ev_item and ev_item.publisher else 'business media'}); "
+                f"Secondary press source ({pub_label}); "
                 "may summarize third-party reports without primary methodology."
             )
         elif entry.reliability == EvidenceReliability.CUSTOMER_SIGNAL:
@@ -922,7 +946,8 @@ def classify_and_explain_all(
             )
             uncertainty = (
                 "Material spread across comparable sources indicates methodology or scope "
-                "differences; audit primary reports before treating any single figure as definitive."
+                "differences; audit primary reports before treating any single figure as "
+                "definitive."
             )
             rec_steps = [
                 "Inspect each conflicting source's primary methodology and market boundary.",
@@ -981,7 +1006,10 @@ def classify_and_explain_all(
             corrob_clause = (
                 f" Independently corroborated within +/-25% by {', '.join(corroborators)}."
                 if corroborators
-                else " Single-source credible attribution (no independent second-source corroboration retrieved)."
+                else (
+                    " Single-source credible attribution (no independent second-source "
+                    "corroboration retrieved)."
+                )
             )
             reason = (
                 f"Source attribution and metadata verified: retrieved from a recognized "
@@ -1208,10 +1236,13 @@ def classify_and_explain_all(
             ),
             source_reliability_assessment=item.reliability_note,
             claim_support_assessment=(
-                "Qualitative excerpt directly retrieved from source; not a quantitative sizing input."
+                "Qualitative excerpt directly retrieved from source; "
+                "not a quantitative sizing input."
             ),
             calculation_eligibility=False,
-            calculation_exclusion_reason="Qualitative source contains no numeric TAM/SAM/SOM input.",
+            calculation_exclusion_reason=(
+                "Qualitative source contains no numeric TAM/SAM/SOM input."
+            ),
             tier_eligibility=qual_tier,
             calculation_usage=EvidenceCalculationUsage(
                 actually_used=False,
@@ -1223,7 +1254,8 @@ def classify_and_explain_all(
                 "Qualitative context cannot directly establish quantitative market size."
             ),
             recommended_verification_steps=[
-                "Pair qualitative insights with primary quantitative market reports or official census data."
+                "Pair qualitative insights with primary quantitative market reports or "
+                "official census data."
             ],
         )
 

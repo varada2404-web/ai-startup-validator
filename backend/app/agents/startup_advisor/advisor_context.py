@@ -407,7 +407,12 @@ def build_advisor_context(evaluation_payload: dict[str, Any]) -> AdvisorEvaluati
     # Uncertainties & gaps
     raw_gaps: list[str] = []
     for sec in (exec_sum, market_sec, comp_sec, swot_sec, mvp_sec, gtm_sec):
-        for field_name in ("key_uncertainties", "assumptions_and_limitations", "limitations", "missing_information"):
+        for field_name in (
+            "key_uncertainties",
+            "assumptions_and_limitations",
+            "limitations",
+            "missing_information",
+        ):
             for entry in _safe_list(sec.get(field_name)):
                 if isinstance(entry, str):
                     raw_gaps.append(entry)

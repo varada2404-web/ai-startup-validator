@@ -12,10 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.graph.contracts import ResearchDomain
-from app.graph.contracts import SupplementalResearchRecord
+from app.graph.contracts import ResearchDomain, SupplementalResearchRecord
 from app.graph.grounding import GroundingValidationIssue
-from app.schemas.diagnostics import AgentResearchDiagnostics
 from app.graph.phase2_contracts import (
     EvidenceConfidence,
     RiskCategory,
@@ -34,6 +32,7 @@ from app.providers.llm_router import (
     LLMProviderAttemptDetail,
     StructuredOutputDiagnostics,
 )
+from app.schemas.diagnostics import AgentResearchDiagnostics
 
 # Controlled enum for impact — assessed separately from severity and likelihood.
 RiskImpact = Literal["low", "medium", "high", "critical", "unknown"]

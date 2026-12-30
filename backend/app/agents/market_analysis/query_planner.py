@@ -74,9 +74,9 @@ _NON_SOFTWARE_MODEL_RE = re.compile(
 
 def _uses_software_pricing(overview: MarketOverview) -> bool:
     """Only prioritize subscription pricing when the product/business is software-based."""
-    if _NON_SOFTWARE_MODEL_RE.search(overview.business_model) and not _SOFTWARE_PRICING_CUE_RE.search(
+    if _NON_SOFTWARE_MODEL_RE.search(
         overview.business_model
-    ):
+    ) and not _SOFTWARE_PRICING_CUE_RE.search(overview.business_model):
         return False
     context = " ".join(
         (overview.business_model, overview.industry, overview.sub_industry)
@@ -723,7 +723,8 @@ class MarketQueryPlanner:
                 f"Sub-industry: {market_overview.sub_industry}\n"
                 f"Business model: {market_overview.business_model}\n"
                 "Target customer: "
-                f"{request.target_customer or ', '.join(market_overview.target_customer_segments)}\n"
+                f"{request.target_customer or ', '.join(market_overview.target_customer_segments)}"
+                "\n"
                 f"Target geography: {request.target_geography}\n"
                 "Research categories needing more sources: "
                 f"{', '.join(c.value for c in categories)}\n"

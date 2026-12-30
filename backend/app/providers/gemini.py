@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
 import json
 import os
 import ssl
 import threading
+from contextvars import ContextVar
 
 import httpx
 import truststore
-from app.providers.llm_budget import (
-    mark_current_provider_request_started,
-    remaining_llm_budget,
-)
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel
+
+from app.providers.llm_budget import (
+    mark_current_provider_request_started,
+    remaining_llm_budget,
+)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_SECONDS = 30.0

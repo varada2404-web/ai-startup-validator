@@ -189,7 +189,9 @@ def _evidence_gap_recovery_reason(
         and fact.normalized_value is not None
         and fact.normalized_value > 0
     ]
-    credible_sizes = [(item, fact) for item, fact in size_facts if item.reliability in credible_tiers]
+    credible_sizes = [
+        (item, fact) for item, fact in size_facts if item.reliability in credible_tiers
+    ]
     customer_counts = [
         fact
         for item in evidence
@@ -372,7 +374,9 @@ class MarketAnalysisRunner:
                 )
                 remaining_budget = remaining_llm_budget()
                 if remaining_budget is not None and remaining_budget < search_timeout:
-                    recovery_metadata.skip_reason = "insufficient_workflow_budget_for_search_timeout"
+                    recovery_metadata.skip_reason = (
+                        "insufficient_workflow_budget_for_search_timeout"
+                    )
                 else:
                     planned_recovery, recovery_llm_meta, recovery_limitations = (
                         self._query_planner.plan_recovery_queries(
@@ -625,8 +629,14 @@ class MarketAnalysisRunner:
                 else:
                     unspecified_geo += 1
                 if fact.normalized_value is not None and len(normalizations) < 20:
-                    raw_lbl = fact.raw_value_text or f"{fact.currency or ''} {fact.value} {fact.unit}".strip()
-                    norm_lbl = f"{raw_lbl} -> {fact.normalized_value:,.0f} {fact.currency or fact.unit}".strip()
+                    raw_lbl = (
+                        fact.raw_value_text
+                        or f"{fact.currency or ''} {fact.value} {fact.unit}".strip()
+                    )
+                    norm_lbl = (
+                        f"{raw_lbl} -> {fact.normalized_value:,.0f} "
+                        f"{fact.currency or fact.unit}"
+                    ).strip()
                     if norm_lbl not in normalizations:
                         normalizations.append(norm_lbl)
 

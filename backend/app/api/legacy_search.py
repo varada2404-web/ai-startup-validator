@@ -58,7 +58,10 @@ def _validate_legacy_text(value: str, *, field_name: str) -> str:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
                 "code": "input_validation_failed",
-                "message": f"Field '{field_name}' must contain meaningful text, not only numbers or symbols.",
+                "message": (
+                    f"Field '{field_name}' must contain meaningful text, "
+                    "not only numbers or symbols."
+                ),
                 "stage": "input_validation",
                 "valid": False,
                 "field_errors": [
@@ -66,7 +69,10 @@ def _validate_legacy_text(value: str, *, field_name: str) -> str:
                         "valid": False,
                         "field": field_name,
                         "error_code": "invalid_search_input",
-                        "message": f"'{field_name}' must contain meaningful text, not only numbers or symbols.",
+                        "message": (
+                            f"'{field_name}' must contain meaningful text, "
+                            "not only numbers or symbols."
+                        ),
                         "suggestion": "Enter a descriptive startup idea or search query.",
                         "severity": "BLOCKING",
                     }

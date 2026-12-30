@@ -104,20 +104,19 @@ from app.graph.routing import (
     NODE_SWOT,
 )
 from app.graph.state import OrchestrationGraphState, StrategicStatus, create_initial_state
-from app.schemas.evidence import MetadataQualitySummary
+from app.schemas.agent1 import (
+    Agent1ExecutionMetadata,
+    Agent1OverallStatus,
+    Agent1RunResponse,
+)
+from app.schemas.evidence import EvidencePackage, MetadataQualitySummary
+from app.schemas.idea import IdeaBrief
 from app.schemas.research import (
     ResearchCategory,
     ResearchQuery,
     ResearchQueryPlan,
     SearchExecutionReport,
 )
-from app.schemas.agent1 import (
-    Agent1ExecutionMetadata,
-    Agent1OverallStatus,
-    Agent1RunResponse,
-)
-from app.schemas.evidence import EvidencePackage
-from app.schemas.idea import IdeaBrief
 
 # ---------------------------------------------------------------------------
 # Deterministic Offline Fixtures
@@ -917,7 +916,9 @@ class TestFinalEvaluationComposerScenarios:
 
         if agent2_available:
             agent2 = _agent2_output()
-            agent2_overview = agent2.market_overview.model_copy(update={"business_model": agent2_model})
+            agent2_overview = agent2.market_overview.model_copy(
+                update={"business_model": agent2_model}
+            )
             agent2 = agent2.model_copy(update={"market_overview": agent2_overview})
             state = _build_complete_state(a1=agent1, a2=agent2)
         else:

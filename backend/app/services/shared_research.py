@@ -7,7 +7,8 @@ Reuses existing PitchCheck infrastructure without duplicating clients or registr
 - URL & canonical ID identity: `app.graph.aggregator.conservative_url_identity`,
   `make_canonical_source_id`, and `make_claim_id` so canonical source and claim IDs
   are identical across Phase 1 aggregation and Phase 2 supplemental research.
-- Reliability classification: `app.agents.market_analysis.evidence_extractor.classify_source_reliability`.
+- Reliability classification:
+  `app.agents.market_analysis.evidence_extractor.classify_source_reliability`.
 - Near-duplicate / syndicated content detection: `app.services.deduplication.near_duplicate`.
 - Workflow deadline awareness: `app.providers.llm_budget.remaining_llm_budget`.
 - Diagnostics: `app.schemas.diagnostics.AgentResearchDiagnostics` and
@@ -17,12 +18,10 @@ Reuses existing PitchCheck infrastructure without duplicating clients or registr
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import re
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -820,7 +819,9 @@ def build_mvp_research_gaps(
     target_customer: str | None,
 ) -> list[ResearchGap]:
     """Define targeted research gaps for Agent 05 (MVP Recommendation)."""
-    customer_hint = f" {target_customer.strip()}" if target_customer and target_customer.strip() else ""
+    customer_hint = (
+        f" {target_customer.strip()}" if target_customer and target_customer.strip() else ""
+    )
     return [
         ResearchGap(
             gap_id="mvp_customer_pain_workflows",
@@ -836,7 +837,9 @@ def build_mvp_research_gaps(
                 "frustration",
                 "bottleneck",
             ],
-            query_hint=f"customer pain points essential features workflow{customer_hint}"[:300].strip(),
+            query_hint=(
+                f"customer pain points essential features workflow{customer_hint}"[:300].strip()
+            ),
             priority=1,
         ),
         ResearchGap(
@@ -859,7 +862,9 @@ def build_mvp_research_gaps(
         ResearchGap(
             gap_id="mvp_existing_alternatives",
             topic="existing alternative solutions and feature benchmarks",
-            description="How target customers currently solve the problem and baseline expectations.",
+            description=(
+                "How target customers currently solve the problem and baseline expectations."
+            ),
             claim_category="competitor_offering",
             keywords=[
                 "alternative",
@@ -870,7 +875,9 @@ def build_mvp_research_gaps(
                 "pricing",
                 "plan",
             ],
-            query_hint=f"existing software alternatives features pricing{customer_hint}"[:300].strip(),
+            query_hint=(
+                f"existing software alternatives features pricing{customer_hint}"[:300].strip()
+            ),
             priority=3,
         ),
     ]
@@ -884,7 +891,9 @@ def build_gtm_research_gaps(
 ) -> list[ResearchGap]:
     """Define targeted research gaps for Agent 06 (Go-to-Market Strategy)."""
     geo = target_geography.strip()
-    customer_hint = f" {target_customer.strip()}" if target_customer and target_customer.strip() else ""
+    customer_hint = (
+        f" {target_customer.strip()}" if target_customer and target_customer.strip() else ""
+    )
     return [
         ResearchGap(
             gap_id="gtm_acquisition_distribution",
@@ -901,7 +910,11 @@ def build_gtm_research_gaps(
                 "marketing",
                 "go-to-market",
             ],
-            query_hint=f"customer acquisition distribution channels partnerships{customer_hint} {geo}"[:300].strip(),
+            query_hint=(
+                f"customer acquisition distribution channels partnerships{customer_hint} {geo}"[
+                    :300
+                ].strip()
+            ),
             priority=1,
         ),
         ResearchGap(

@@ -8,8 +8,8 @@ cross-package coupling or circular imports.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 GeographyLevel = Literal["city", "state", "country", "region", "global"]
@@ -362,7 +362,7 @@ def lookup_canonical_geography(value: str | None) -> str | None:
 
 
 def normalize_geography_name(value: str | None) -> str | None:
-    """Normalize a recognized geography string to its canonical label, preserving unknowns trimmed."""
+    """Normalize recognized geography strings to canonical labels, keeping unknowns trimmed."""
     if not value or not value.strip():
         return None
     cleaned = _WHITESPACE_RE.sub(" ", value.strip())

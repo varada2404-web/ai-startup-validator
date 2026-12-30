@@ -37,8 +37,8 @@ from app.providers.llm_router import (
     LLMEmptyOutputError,
     LLMFallbackService,
     LLMInvalidOutputError,
-    LLMNonObjectJSONError,
     LLMMalformedJSONError,
+    LLMNonObjectJSONError,
     LLMOutputValidationError,
     _classify_error,
     parse_json_object,
@@ -89,9 +89,12 @@ def test_gemini_empty_provider_response_normalizes_at_router_boundary(monkeypatc
     gemini = GeminiProvider(api_key="test-key", model="test-model")
     monkeypatch.setattr(gemini, "_create_client", lambda: client_stub)
     groq_stub = _StubProvider(
-        provider_name="groq", model_name="test", responses_by_schema={IdeaBrief: json.dumps(VALID_IDEA_BRIEF_DICT)}
+        provider_name="groq",
+        model_name="test",
+        responses_by_schema={IdeaBrief: json.dumps(VALID_IDEA_BRIEF_DICT)},
     )
-    result = LLMFallbackService(primary_provider=gemini, fallback_provider=groq_stub).generate_structured(
+    service = LLMFallbackService(primary_provider=gemini, fallback_provider=groq_stub)
+    result = service.generate_structured(
         prompt="test", system_instruction=None, response_schema=IdeaBrief
     )
     assert result.metadata.fallback_reason == "empty_output"
@@ -125,7 +128,8 @@ def test_primary_empty_output_and_fallback_failure_preserve_both_classifications
         provider_name="groq", model_name="test", error=GroqUnavailableError("offline")
     )
     with pytest.raises(LLMAllProvidersFailedError) as exc_info:
-        LLMFallbackService(primary_provider=primary, fallback_provider=fallback).generate_structured(
+        service = LLMFallbackService(primary_provider=primary, fallback_provider=fallback)
+        service.generate_structured(
             prompt="test", system_instruction=None, response_schema=IdeaBrief
         )
     assert exc_info.value.attempts == [
@@ -138,7 +142,8 @@ def test_primary_malformed_json_and_fallback_malformed_json_preserve_both():
     primary = _StubProvider(provider_name="gemini", model_name="test", raw_response="{")
     fallback = _StubProvider(provider_name="groq", model_name="test", raw_response="not json")
     with pytest.raises(LLMInvalidOutputError) as exc_info:
-        LLMFallbackService(primary_provider=primary, fallback_provider=fallback).generate_structured(
+        service = LLMFallbackService(primary_provider=primary, fallback_provider=fallback)
+        service.generate_structured(
             prompt="test", system_instruction=None, response_schema=IdeaBrief
         )
     assert exc_info.value.attempts == [

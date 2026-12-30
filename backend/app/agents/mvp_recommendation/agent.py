@@ -2175,7 +2175,10 @@ class MVPRecommendationAgent:
         try:
             result = self._research_service.research(req)
         except Exception:  # noqa: BLE001
-            logger.warning("MVPRecommendationAgent supplemental research failed; continuing with Phase 1 evidence.")
+            logger.warning(
+                "MVPRecommendationAgent supplemental research failed; "
+                "continuing with Phase 1 evidence."
+            )
             return (
                 research_input,
                 AgentResearchDiagnostics(
@@ -2212,7 +2215,10 @@ class MVPRecommendationAgent:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            logger.warning("MVPRecommendationAgent async supplemental research failed; continuing with Phase 1 evidence.")
+            logger.warning(
+                "MVPRecommendationAgent async supplemental research failed; "
+                "continuing with Phase 1 evidence."
+            )
             return (
                 research_input,
                 AgentResearchDiagnostics(
@@ -2494,7 +2500,8 @@ class MVPRecommendationAgent:
                 if isinstance(item, dict)
             ]
             logger.warning(
-                "MVPRecommendationAgent async execution failed with %s (mode=%s, attempted=%s, attempts=%s)",
+                "MVPRecommendationAgent async execution failed with %s "
+                "(mode=%s, attempted=%s, attempts=%s)",
                 code, self._mode, attempted, attempt_summary,
             )
             return self._attach_research_metadata(
@@ -2509,12 +2516,16 @@ class MVPRecommendationAgent:
                 supplemental,
             )
         except Exception:  # noqa: BLE001
-            logger.exception("Unexpected async error in MVPRecommendationAgent (mode=%s)", self._mode)
+            logger.exception(
+                "Unexpected async error in MVPRecommendationAgent (mode=%s)", self._mode
+            )
             return self._attach_research_metadata(
                 _failure_response(
                     mode=self._mode,
                     error_code="unexpected_error",
-                    error_message="An unexpected error occurred during MVP Recommendation analysis.",
+                    error_message=(
+                        "An unexpected error occurred during MVP Recommendation analysis."
+                    ),
                     research_input=effective_input,
                 ),
                 research_diag,

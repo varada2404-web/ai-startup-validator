@@ -32,8 +32,8 @@ from app.agents.market_analysis import (
     MarketSearchReport,
     MarketSizeBreakdown,
     MarketSizeEstimate,
-    MarketSizingInput,
     MarketSizer,
+    MarketSizingInput,
     MarketSizingMethod,
     NumericMetricType,
     extract_numeric_facts,
@@ -41,8 +41,8 @@ from app.agents.market_analysis import (
 from app.agents.market_analysis.runner import MarketAnalysisRunner
 from app.providers.gemini import GeminiTimeoutError, GeminiUnavailableError
 from app.providers.groq import GroqUnavailableError
-from app.providers.llm_router import LLMFallbackService
 from app.providers.llm_budget import reset_current_llm_deadline, set_current_llm_deadline
+from app.providers.llm_router import LLMFallbackService
 from app.providers.tavily import (
     TavilyAuthError,
     TavilyConfigError,
@@ -891,7 +891,9 @@ def test_search_quality_observability_records_zero_result_queries() -> None:
     }
 
 
-def test_search_quality_observability_counts_duplicate_sources_without_dropping_categories() -> None:
+def test_search_quality_observability_counts_duplicate_sources_without_dropping_categories() -> (
+    None
+):
     plan = _quality_observability_plan()
     shared = TavilySearchItem(
         title="India clinic report",
@@ -1039,7 +1041,9 @@ def _recovery_query(category: MarketQueryCategory) -> MarketSearchQuery:
     )
 
 
-def _market_result(url: str, *, content: str = "India clinic software market evidence.") -> TavilySearchItem:
+def _market_result(
+    url: str, *, content: str = "India clinic software market evidence."
+) -> TavilySearchItem:
     return TavilySearchItem(
         title="India clinic software market report",
         url=url,
@@ -1930,7 +1934,12 @@ def test_direct_bottom_up_requires_exact_tracked_inputs_and_reconstructs_tam() -
     ) * next(item.value for item in tam_inputs if item.role == "annual_revenue_per_customer")
     assert result.tam.value * 1_000 == tam_base
     assert set(result.sam.input_ids) == {"direct-customers", "direct-arpu", "direct-sam-share"}
-    assert set(result.som.input_ids) == {"direct-customers", "direct-arpu", "direct-sam-share", "direct-som-share"}
+    assert set(result.som.input_ids) == {
+        "direct-customers",
+        "direct-arpu",
+        "direct-sam-share",
+        "direct-som-share",
+    }
 
     mismatched = [inputs[0], inputs[1].model_copy(update={"value": 251})]
     with pytest.raises(ValueError, match="does not match calculation argument"):

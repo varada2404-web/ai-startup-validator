@@ -1164,8 +1164,13 @@ def test_aggregation_preserves_market_sizing_ledger_and_formula_lineage():
     )
     ledger = [
         MarketSizingInput(
-            input_id="msi_customer", role="customer_count", value=100, unit="customers",
-            source_id="SRC001", excerpt="100 retailers", reliability=EvidenceReliability.INDUSTRY_REPORT,
+            input_id="msi_customer",
+            role="customer_count",
+            value=100,
+            unit="customers",
+            source_id="SRC001",
+            excerpt="100 retailers",
+            reliability=EvidenceReliability.INDUSTRY_REPORT,
             origin="sourced_evidence", eligibility_status="eligible",
         ),
         MarketSizingInput(
@@ -1312,7 +1317,8 @@ def test_graph_missing_or_ambiguous_market_definition_is_non_comparable():
                 "India dental clinics and hospitals management market",
                 20.0,
                 "India",
-                "India dental clinics and hospitals management market size was $20 billion in 2025.",
+                "India dental clinics and hospitals management market size was "
+                "$20 billion in 2025.",
                 2025,
             ),
         ]

@@ -6,7 +6,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
 ProviderFailureCategory = Literal[
     "auth_or_config_failure",
     "rate_limit",

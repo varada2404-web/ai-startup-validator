@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
 import os
 import threading
+from contextvars import ContextVar
 
 import groq
 import httpx
 from groq import Groq
 from pydantic import BaseModel
+
 from app.providers.llm_budget import (
     mark_current_provider_request_started,
     remaining_llm_budget,
@@ -406,7 +407,9 @@ class GroqProvider:
                     status_code == 413
                     and ("rate_limit" in msg_lower or "tokens per minute" in msg_lower)
                 ):
-                    category = "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+                    category = (
+                        "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+                    )
                     raise _with_http_status(
                         GroqRateLimitError("Groq API rate limit exceeded."),
                         exc,

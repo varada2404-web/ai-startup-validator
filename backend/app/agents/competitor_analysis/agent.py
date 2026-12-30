@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -801,7 +801,8 @@ class CompetitorDiscoveryAgent:
                     exc_info=exc,
                 )
                 errors.append(
-                    f"LLM competitor analysis failed ({failure_category}); returned retrieved evidence only."
+                    f"LLM competitor analysis failed ({failure_category}); "
+                    "returned retrieved evidence only."
                 )
                 diagnostics["analysis_status"] = "failed"
                 diagnostics["failure_category"] = failure_category
@@ -809,7 +810,8 @@ class CompetitorDiscoveryAgent:
                 provider_failures.append(f"llm_{failure_category}")
                 diagnostics["provider_failures"] = list(dict.fromkeys(provider_failures))
                 diagnostics["final_degradation_reason"] = (
-                    f"Collected {len(evidence_sources)} source(s) across {len(queries_used)}/{len(outcomes)} "
+                    f"Collected {len(evidence_sources)} source(s) across "
+                    f"{len(queries_used)}/{len(outcomes)} "
                     f"queries, but Gemini competitor analysis failed ({failure_category})."
                 )
                 if failure_category == "unexpected_error":
@@ -877,7 +879,8 @@ class CompetitorDiscoveryAgent:
 
         _LIMITATION_BY_REASON: dict[str, str] = {
             "identity_evidence_missing": (
-                "Mentioned in retrieved sources without strict affirmative entity-identity phrasing."
+                "Mentioned in retrieved sources without strict affirmative "
+                "entity-identity phrasing."
             ),
             "candidate_source_url_mismatch": (
                 "Candidate URL did not match the retrieved identity source URL."
@@ -914,7 +917,8 @@ class CompetitorDiscoveryAgent:
             cand_category: Literal["potential", "adjacent"] = (
                 "adjacent" if resolved_type in {"indirect", "substitute"} else "potential"
             )
-            # Only surface a website when it matches an actual retrieved source URL (never fabricated).
+            # Only surface a website when it matches an actual retrieved source URL
+            # (never fabricated).
             source_urls = list(dict.fromkeys(s.url for s in ordered_id_sources))
             verified_website: str | None = None
             if candidate_url and candidate_url.strip():
@@ -946,7 +950,8 @@ class CompetitorDiscoveryAgent:
                         if cand_basis and cand_basis.strip()
                         else (
                             "Analytical inference: Mentioned in retrieved sources, retained as "
-                            "a possible competitor/alternative pending direct offering verification."
+                            "a possible competitor/alternative pending direct offering "
+                            "verification."
                         )
                     ),
                     retention_reason=reason,
@@ -1175,7 +1180,8 @@ class CompetitorDiscoveryAgent:
                 )
             except (ValidationError, ValueError) as exc:
                 logger.warning(
-                    "Agent 3 candidate '%s' failed CompetitorProfile validation; retaining as unverified alternative.",
+                    "Agent 3 candidate '%s' failed CompetitorProfile validation; "
+                    "retaining as unverified alternative.",
                     candidate.name.strip(),
                     exc_info=exc,
                 )
@@ -1218,7 +1224,8 @@ class CompetitorDiscoveryAgent:
                         lead_name,
                         "indirect",
                         "Analytical inference: Competitor lead surfaced in Phase 1 research and "
-                        "mentioned in retrieved Agent 03 sources, pending direct offering verification.",
+                        "mentioned in retrieved Agent 03 sources, pending direct offering "
+                        "verification.",
                         lead_a3_sources,
                         "phase1_lead_pending_verification",
                     )
@@ -1245,7 +1252,8 @@ class CompetitorDiscoveryAgent:
                                 ),
                                 retention_reason="phase1_lead_not_in_agent3_search",
                                 verification_limitations=[
-                                    "Surfaced in Phase 1 research; not independently verified by Agent 03.",
+                                    "Surfaced in Phase 1 research; not independently verified "
+                                    "by Agent 03.",
                                     "Official website and offering details not verified.",
                                 ],
                                 source_ids=[],
@@ -1387,7 +1395,8 @@ class CompetitorDiscoveryAgent:
         if not diag_payload.get("final_degradation_reason"):
             if search_status == CompetitorSearchStatus.FAILED:
                 diag_payload["final_degradation_reason"] = (
-                    f"All {diag_payload.get('queries_executed', 0)} competitor search queries failed."
+                    f"All {diag_payload.get('queries_executed', 0)} competitor "
+                    "search queries failed."
                 )
             elif not has_evidence:
                 diag_payload["final_degradation_reason"] = (
@@ -1440,7 +1449,11 @@ def _build_search_operation_diagnostics(
     operations: list[ResearchOperationDiagnostic] = []
     for outcome in ordered:
         if outcome.error is not None:
-            reasons = [outcome.provider_error_type] if outcome.provider_error_type else ["provider_error"]
+            reasons = (
+                [outcome.provider_error_type]
+                if outcome.provider_error_type
+                else ["provider_error"]
+            )
             operations.append(
                 ResearchOperationDiagnostic(
                     query=outcome.query,

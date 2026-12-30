@@ -20,13 +20,11 @@ from app.providers.gemini import (
     GeminiEmptyResponseError,
     GeminiProvider,
     GeminiTimeoutError,
-    GeminiUnavailableError,
 )
 from app.providers.groq import (
     GroqAuthError,
     GroqInvalidResponseError,
     GroqProvider,
-    GroqRateLimitError,
     GroqTimeoutError,
 )
 

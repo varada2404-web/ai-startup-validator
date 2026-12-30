@@ -569,7 +569,10 @@ class ExtractedNumericFact(BaseModel):
     geography: str | None = Field(default=None, description="Geographic scope mentioned near fact.")
     geography_origin: GeographyOrigin = Field(
         default="unspecified",
-        description="Whether geography was explicit in the fact sentence or inherited from an unambiguous page title.",
+        description=(
+            "Whether geography was explicit in the fact sentence or inherited from an "
+            "unambiguous page title."
+        ),
     )
     geography_evidence: str | None = Field(
         default=None,
@@ -686,7 +689,9 @@ class MarketEvidenceItem(BaseModel):
     reliability: EvidenceReliability
     publisher_tier: PublisherTier = Field(
         default="tier_4",
-        description="Tiered publisher credibility (tier_1..tier_4); separate from claim verification.",
+        description=(
+            "Tiered publisher credibility (tier_1..tier_4); separate from claim verification."
+        ),
     )
     evidence_classification: EvidenceClassification | None = Field(default=None)
     explanation: EvidenceClassificationExplanation | None = Field(default=None)

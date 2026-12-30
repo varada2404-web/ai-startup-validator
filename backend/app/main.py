@@ -14,8 +14,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from app.agents.competitor_analysis.agent import CompetitorDiscoveryAgent
-from app.config.settings import load_backend_env
-from app.core.errors import RequestBodySizeLimitMiddleware
 from app.agents.final_evaluation.schemas import FinalEvaluationResponse
 from app.agents.market_analysis import (
     MarketAnalysisAgent,
@@ -47,6 +45,8 @@ from app.agents.web_search.query_planner import (
     QueryPlanValidationError,
 )
 from app.agents.web_search.search_executor import SearchExecutor
+from app.config.settings import load_backend_env
+from app.core.errors import RequestBodySizeLimitMiddleware
 from app.graph.builder import (
     SHADOW_AGENT1_MAX_CONCURRENT_SEARCHES,
     FinalEvaluationInvalidError,
@@ -589,7 +589,10 @@ def validate_startup_idea_input(payload: StartupIdeaInput) -> StartupIdeaInput:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=build_validation_http_error_detail(validation),
         )
-    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+    if (
+        validation.normalized_geography
+        and validation.normalized_geography != payload.target_geography
+    ):
         return payload.model_copy(update={"target_geography": validation.normalized_geography})
     return payload
 
@@ -608,7 +611,10 @@ def validate_market_analysis_request(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=build_validation_http_error_detail(validation),
         )
-    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+    if (
+        validation.normalized_geography
+        and validation.normalized_geography != payload.target_geography
+    ):
         return payload.model_copy(update={"target_geography": validation.normalized_geography})
     return payload
 
@@ -1003,7 +1009,10 @@ def validate_evaluation_submission(payload: StartupSubmission) -> StartupSubmiss
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=build_validation_http_error_detail(validation),
         )
-    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+    if (
+        validation.normalized_geography
+        and validation.normalized_geography != payload.target_geography
+    ):
         return payload.model_copy(update={"target_geography": validation.normalized_geography})
     return payload
 

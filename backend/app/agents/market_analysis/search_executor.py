@@ -15,7 +15,9 @@ from app.agents.market_analysis.schemas import (
     MarketSearchQueryOutcome,
     MarketSearchReport,
 )
+from app.providers.llm_budget import remaining_llm_budget
 from app.providers.tavily import (
+    DEFAULT_TAVILY_TIMEOUT_SECONDS,
     TavilyAuthError,
     TavilyConfigError,
     TavilyInvalidResponseError,
@@ -25,10 +27,8 @@ from app.providers.tavily import (
     TavilySearchItem,
     TavilyTimeoutError,
     TavilyUnavailableError,
-    DEFAULT_TAVILY_TIMEOUT_SECONDS,
 )
 from app.services.deduplication import canonicalize_url
-from app.providers.llm_budget import remaining_llm_budget
 
 
 def _is_valid_http_url(url: str, *, allow_demo_urls: bool = False) -> bool:
@@ -81,15 +81,29 @@ def _classify_tavily_error(exc: TavilyProviderError) -> tuple[str, str]:
 
 _CATEGORY_SUPPORT_TERMS: dict[MarketQueryCategory, tuple[str, ...]] = {
     MarketQueryCategory.GLOBAL_MARKET_SIZE: ("global", "worldwide", "global market"),
-    MarketQueryCategory.TARGET_COUNTRY_MARKET_SIZE: ("market size", "market value", "market revenue"),
+    MarketQueryCategory.TARGET_COUNTRY_MARKET_SIZE: (
+        "market size",
+        "market value",
+        "market revenue",
+    ),
     MarketQueryCategory.INDUSTRY_MARKET_SIZE: ("market size", "market value", "market revenue"),
     MarketQueryCategory.MARKET_GROWTH_CAGR: ("cagr", "growth", "grew", "forecast"),
     MarketQueryCategory.CUSTOMER_SEGMENTS: ("customer segment", "customers", "clinics", "buyers"),
     MarketQueryCategory.CUSTOMER_PAIN_POINTS: ("pain point", "challenge", "problem", "bottleneck"),
     MarketQueryCategory.MARKET_DEMAND: ("demand", "adoption", "willingness to pay", "survey"),
     MarketQueryCategory.INDUSTRY_TRENDS: ("trend", "outlook", "regulatory", "shift"),
-    MarketQueryCategory.INDUSTRY_OPPORTUNITIES: ("opportunity", "market gap", "underserved", "white space"),
-    MarketQueryCategory.OFFICIAL_STATISTICS: ("official statistics", "government data", "census", "statistics"),
+    MarketQueryCategory.INDUSTRY_OPPORTUNITIES: (
+        "opportunity",
+        "market gap",
+        "underserved",
+        "white space",
+    ),
+    MarketQueryCategory.OFFICIAL_STATISTICS: (
+        "official statistics",
+        "government data",
+        "census",
+        "statistics",
+    ),
 }
 
 

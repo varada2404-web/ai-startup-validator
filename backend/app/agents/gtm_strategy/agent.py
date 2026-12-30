@@ -2441,7 +2441,8 @@ class GTMStrategyAgent:
             raise
         except Exception:  # noqa: BLE001
             logger.exception(
-                "GTMStrategyAgent async supplemental research failed; continuing with Phase 1 evidence."
+                "GTMStrategyAgent async supplemental research failed; "
+                "continuing with Phase 1 evidence."
             )
             return (
                 research_input,
@@ -2719,7 +2720,8 @@ class GTMStrategyAgent:
                 if isinstance(item, dict)
             ]
             logger.warning(
-                "GTMStrategyAgent async execution failed with %s (mode=%s, attempted=%s, attempts=%s)",
+                "GTMStrategyAgent async execution failed with %s "
+                "(mode=%s, attempted=%s, attempts=%s)",
                 code, self._mode, attempted, attempt_summary,
             )
             return self._attach_research_metadata(

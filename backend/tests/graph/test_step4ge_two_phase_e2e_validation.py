@@ -956,7 +956,9 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
         )
 
         try:
-            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), timeout=2.0)
+            await asyncio.wait_for(
+                asyncio.gather(*(event.wait() for event in started)), timeout=2.0
+            )
             assert all(agent.calls == 1 for agent in agents)
             assert all(not release.is_set() for release in releases)
             final = await asyncio.wait_for(task, timeout=2.0)
@@ -986,7 +988,10 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
         assert final["final_evaluation"] is not None
         assert final["final_evaluation"].metadata.overall_workflow_status == "partial"
         assert final["final_evaluation"].metadata.completeness == "limited"
-        assert all(node in final["budget_exhausted_nodes"] for node in (NODE_SWOT, NODE_MVP, NODE_GTM))
+        assert all(
+            node in final["budget_exhausted_nodes"]
+            for node in (NODE_SWOT, NODE_MVP, NODE_GTM)
+        )
         assert all(agent.started_at is not None for agent in agents)
         assert all(agent.started_at < final["workflow_deadline_monotonic"] for agent in agents)
         assert set(

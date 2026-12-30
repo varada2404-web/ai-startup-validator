@@ -818,8 +818,9 @@ def recover_partial_structured_output(
         rebuilt["status"] = "partial"
 
     recovery_note = (
-        f"Partial structured-output recovery preserved {preserved_count} valid finding(s)/section(s) "
-        f"and omitted {len(omitted)} malformed element(s) without fabricating missing values."
+        f"Partial structured-output recovery preserved {preserved_count} valid "
+        f"finding(s)/section(s) and omitted {len(omitted)} malformed element(s) "
+        "without fabricating missing values."
     )
     if "limitations" in model_fields:
         existing_lims = list(rebuilt.get("limitations") or [])

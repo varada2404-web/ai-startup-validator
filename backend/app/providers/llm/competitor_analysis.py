@@ -158,7 +158,9 @@ class GeminiCompetitorAnalysisProvider:
                 if remaining is not None:
                     if remaining <= 0.0:
                         raise self._failure(
-                            "timeout", "Gemini competitor analysis exceeded workflow deadline.", False
+                            "timeout",
+                            "Gemini competitor analysis exceeded workflow deadline.",
+                            False,
                         )
                     timeout_sec = min(timeout_sec, remaining)
                 if diagnostics is not None and permit_factory is not None:
@@ -274,7 +276,8 @@ class GeminiCompetitorAnalysisProvider:
             if attempt_num < max_attempts and failure.error.retryable:
                 multiplier = 1.5 if failure.error.code == "rate_limited" else 1.0
                 capped = min(base_delay * multiplier * (2 ** (attempt_num - 1)), max_delay)
-                delay = min(max_delay, max(0.0, capped + random.uniform(-capped * 0.25, capped * 0.25)))
+                jitter = random.uniform(-capped * 0.25, capped * 0.25)
+                delay = min(max_delay, max(0.0, capped + jitter))
                 rem = remaining_llm_budget()
                 if rem is None or rem >= delay + min_budget:
                     if delay > 0.0:

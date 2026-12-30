@@ -350,7 +350,10 @@ def _validate_idea(
                 field="idea",
                 error_code="idea_too_short",
                 message=f"Startup idea must be at least {min_length} characters.",
-                suggestion="Briefly explain what the product does, the customer problem, and who uses it.",
+                suggestion=(
+                    "Briefly explain what the product does, the customer problem, "
+                    "and who uses it."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -375,7 +378,9 @@ def _validate_idea(
                 field="idea",
                 error_code="numeric_only_idea" if has_digits else "symbols_only_idea",
                 message="Startup idea must contain meaningful words, not only numbers or symbols.",
-                suggestion="Describe what your product does and what problem it solves in plain language.",
+                suggestion=(
+                    "Describe what your product does and what problem it solves in plain language."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -400,7 +405,10 @@ def _validate_idea(
                 valid=False,
                 field="idea",
                 error_code="repetitive_meaningless_idea",
-                message="Startup idea appears to contain repeated placeholder words rather than a real concept.",
+                message=(
+                    "Startup idea appears to contain repeated placeholder words rather "
+                    "than a real concept."
+                ),
                 suggestion="Explain the problem, solution, and target customer in your own words.",
                 severity="BLOCKING",
             )
@@ -414,7 +422,9 @@ def _validate_idea(
                 field="idea",
                 error_code="invalid_nonsensical_idea",
                 message="Startup idea appears to contain random or nonsensical text.",
-                suggestion="Describe what your product does, the problem it solves, and who it helps.",
+                suggestion=(
+                    "Describe what your product does, the problem it solves, and who it helps."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -430,11 +440,12 @@ def _validate_idea(
                     field="idea",
                     error_code="prompt_injection_detected",
                     message=(
-                        "Input looks like an instruction to the AI system rather than a startup idea."
+                        "Input looks like an instruction to the AI system rather than "
+                        "a startup idea."
                     ),
                     suggestion=(
-                        "Describe the startup product or service you want validated "
-                        "(e.g., 'A security tool that detects prompt injection in enterprise LLMs')."
+                        "Describe the startup product or service you want validated (e.g., "
+                        "'A security tool that detects prompt injection in enterprise LLMs')."
                     ),
                     severity="BLOCKING",
                 )
@@ -460,8 +471,14 @@ def _validate_idea(
                 valid=True,
                 field="idea",
                 error_code="idea_needs_more_detail",
-                message="Your idea description is very brief; adding more detail will improve research accuracy.",
-                suggestion="Consider adding the core customer pain point, product workflow, or revenue model.",
+                message=(
+                    "Your idea description is very brief; adding more detail will "
+                    "improve research accuracy."
+                ),
+                suggestion=(
+                    "Consider adding the core customer pain point, product workflow, "
+                    "or revenue model."
+                ),
                 severity="NEEDS_CLARIFICATION",
             )
         )
@@ -499,7 +516,9 @@ def _validate_geography(
                 field="target_geography",
                 error_code="empty_geography",
                 message=_GEOGRAPHY_GUIDANCE_MSG,
-                suggestion="For example: India, Mysuru, Surat, Gujarat, or Tier 2 cities across India.",
+                suggestion=(
+                    "For example: India, Mysuru, Surat, Gujarat, or Tier 2 cities across India."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -564,7 +583,9 @@ def _validate_geography(
                 field="target_geography",
                 error_code="invalid_geography",
                 message=_GEOGRAPHY_GUIDANCE_MSG,
-                suggestion="For example: India, Mysuru, Surat, Gujarat, or Tier 2 cities across India.",
+                suggestion=(
+                    "For example: India, Mysuru, Surat, Gujarat, or Tier 2 cities across India."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -601,7 +622,10 @@ def _validate_target_customer(raw_customer: str | None) -> list[FieldValidationI
                 field="target_customer",
                 error_code="invalid_target_customer",
                 message=_CUSTOMER_GUIDANCE_MSG,
-                suggestion="For example: 'Students', 'Small business owners', or 'Working professionals aged 22-35'.",
+                suggestion=(
+                    "For example: 'Students', 'Small business owners', or "
+                    "'Working professionals aged 22-35'."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -615,7 +639,10 @@ def _validate_target_customer(raw_customer: str | None) -> list[FieldValidationI
                 field="target_customer",
                 error_code="invalid_target_customer",
                 message=_CUSTOMER_GUIDANCE_MSG,
-                suggestion="For example: 'College students in Tier 2 cities' or 'Freelancers and independent professionals'.",
+                suggestion=(
+                    "For example: 'College students in Tier 2 cities' or "
+                    "'Freelancers and independent professionals'."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -628,7 +655,10 @@ def _validate_target_customer(raw_customer: str | None) -> list[FieldValidationI
                 field="target_customer",
                 error_code="invalid_target_customer",
                 message=_CUSTOMER_GUIDANCE_MSG,
-                suggestion="For example: 'Small restaurants and cafes' or 'B2B SaaS companies with fewer than 50 employees'.",
+                suggestion=(
+                    "For example: 'Small restaurants and cafes' or "
+                    "'B2B SaaS companies with fewer than 50 employees'."
+                ),
                 severity="BLOCKING",
             )
         ]
@@ -639,8 +669,14 @@ def _validate_target_customer(raw_customer: str | None) -> list[FieldValidationI
                 valid=True,
                 field="target_customer",
                 error_code="overly_broad_target_customer",
-                message=f"'{text}' is very broad; a narrower initial customer segment yields sharper market and GTM analysis.",
-                suggestion="Consider specifying an initial beachhead segment (e.g., 'Urban young professionals' or 'Small retail shops').",
+                message=(
+                    f"'{text}' is very broad; a narrower initial customer segment yields "
+                    "sharper market and GTM analysis."
+                ),
+                suggestion=(
+                    "Consider specifying an initial beachhead segment "
+                    "(e.g., 'Urban young professionals' or 'Small retail shops')."
+                ),
                 severity="WARNING",
             )
         ]

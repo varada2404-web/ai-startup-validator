@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import random
 import re
@@ -56,7 +55,9 @@ from app.providers.structured_output import (
     recover_partial_structured_output,
 )
 from app.schemas.diagnostics import (
-    LLMProviderAttemptDetail,
+    LLMProviderAttemptDetail as LLMProviderAttemptDetail,
+)
+from app.schemas.diagnostics import (
     ProviderFailureCategory,
 )
 
@@ -423,7 +424,13 @@ def build_structured_output_diagnostics(
         if explicit_cat == "content_filtered":
             return ("failed", "not_attempted", "content_filtered", "content_filtered", {})
         if explicit_cat == "truncated_response":
-            return ("truncated_response", "not_attempted", "truncated_response", "truncated_response", {})
+            return (
+                "truncated_response",
+                "not_attempted",
+                "truncated_response",
+                "truncated_response",
+                {},
+            )
         if isinstance(err, (LLMEmptyOutputError, GeminiEmptyResponseError)):
             return ("empty_output", "not_attempted", "empty_output", "empty_output", {})
         if isinstance(err, LLMTruncatedOutputError):
@@ -481,7 +488,9 @@ def build_structured_output_diagnostics(
             )
         return ("not_attempted", "not_attempted", "provider_request_failed", None, {})
 
-    source_initial = initial_error if initial_error is not None else (None if succeeded else final_error)
+    source_initial = (
+        initial_error if initial_error is not None else (None if succeeded else final_error)
+    )
     init_parse, init_val, init_cat, init_cause, init_details = _classify_single_error(
         source_initial
     )
@@ -2118,7 +2127,11 @@ class LLMFallbackService:
                 error.attempt_details = attempt_details
                 error.structured_output_diagnostics = diag  # type: ignore[attr-defined]
                 raise error from fallback_json_exc
-            except (GeminiProviderError, GroqProviderError, LLMConcurrencyTimeoutError) as fallback_exc:
+            except (
+                GeminiProviderError,
+                GroqProviderError,
+                LLMConcurrencyTimeoutError,
+            ) as fallback_exc:
                 fallback_error_type = _classify_error(fallback_exc)
                 attempts.append({"provider": fallback_name, "error_type": fallback_error_type})
                 if isinstance(primary_exc, (LLMInvalidOutputError, LLMOutputValidationError)):

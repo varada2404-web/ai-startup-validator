@@ -1,9 +1,9 @@
 """Async Tavily Search and Extract adapter using the official REST API."""
 
 import asyncio
-from contextvars import ContextVar
 import email.utils
 import random
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit

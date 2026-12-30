@@ -634,7 +634,9 @@ def _build_executive_summary(
     # Startup proposal
     if idea_section.interpreted_idea is not None:
         brief = idea_section.interpreted_idea
-        business_model = brief.business_model.strip() if isinstance(brief.business_model, str) else ""
+        business_model = (
+            brief.business_model.strip() if isinstance(brief.business_model, str) else ""
+        )
         if business_model.casefold() in {"none", "null"}:
             business_model = ""
         if not business_model and market_section.market_definition is not None:
@@ -870,7 +872,9 @@ def _build_agent1_research_diagnostics(
             )
     return _summarize_operations_into_agent_diagnostics(
         agent="agent1",
-        research_objective="Investigate industry trends, customer problems, needs, and existing solutions.",
+        research_objective=(
+            "Investigate industry trends, customer problems, needs, and existing solutions."
+        ),
         operations=operations,
     )
 
@@ -917,10 +921,17 @@ def _build_agent2_research_diagnostics(
             )
         )
     recovery = getattr(meta, "recovery", None) if meta is not None else None
-    rounds_count = 2 if (recovery is not None and getattr(recovery, "recovery_triggered", False)) else (1 if operations else 0)
+    rounds_count = (
+        2
+        if (recovery is not None and getattr(recovery, "recovery_triggered", False))
+        else (1 if operations else 0)
+    )
     return _summarize_operations_into_agent_diagnostics(
         agent="agent2",
-        research_objective="Investigate market size, target-geography estimates, customer populations, pricing/ARPU, and TAM/SAM/SOM gaps.",
+        research_objective=(
+            "Investigate market size, target-geography estimates, customer populations, "
+            "pricing/ARPU, and TAM/SAM/SOM gaps."
+        ),
         operations=operations,
         rounds_performed=rounds_count,
     )
@@ -949,14 +960,19 @@ def _build_agent3_research_diagnostics(
     ]
     return _summarize_operations_into_agent_diagnostics(
         agent="agent3",
-        research_objective="Investigate direct/indirect competitors, alternatives, features, pricing, and differentiation gaps.",
+        research_objective=(
+            "Investigate direct/indirect competitors, alternatives, features, pricing, "
+            "and differentiation gaps."
+        ),
         operations=operations,
     )
 
 
 def _build_phase2_research_diagnostics(
     agent_label: str,
-    output: SWOTRiskAnalysisResponse | MVPRecommendationResponse | GTMStrategyResponse | None = None,
+    output: (
+        SWOTRiskAnalysisResponse | MVPRecommendationResponse | GTMStrategyResponse | None
+    ) = None,
 ) -> AgentResearchDiagnostics:
     meta = getattr(output, "execution_metadata", None) if output is not None else None
     recorded = getattr(meta, "research_diagnostics", None) if meta is not None else None
@@ -1313,7 +1329,9 @@ def _build_phase2_llm_diagnostics(
                 error_category=error_category,
                 http_status=http_status,
                 elapsed_ms=elapsed_ms,
-                structured_output=structured.model_copy(deep=True) if structured is not None else None,
+                structured_output=(
+                    structured.model_copy(deep=True) if structured is not None else None
+                ),
                 provider_attempts=attempts,
                 error_code=getattr(meta, "error_code", None),
                 error_message=getattr(meta, "error_message", None),

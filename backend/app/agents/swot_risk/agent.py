@@ -1970,7 +1970,9 @@ class SWOTRiskAgent:
         try:
             result = self._research_service.research(req)
         except Exception:  # noqa: BLE001
-            logger.warning("SWOTRiskAgent supplemental research failed; continuing with Phase 1 evidence.")
+            logger.warning(
+                "SWOTRiskAgent supplemental research failed; continuing with Phase 1 evidence."
+            )
             return (
                 research_input,
                 AgentResearchDiagnostics(
@@ -2007,7 +2009,10 @@ class SWOTRiskAgent:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
-            logger.warning("SWOTRiskAgent async supplemental research failed; continuing with Phase 1 evidence.")
+            logger.warning(
+                "SWOTRiskAgent async supplemental research failed; "
+                "continuing with Phase 1 evidence."
+            )
             return (
                 research_input,
                 AgentResearchDiagnostics(

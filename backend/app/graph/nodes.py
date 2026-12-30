@@ -11,8 +11,6 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 
-logger = logging.getLogger(__name__)
-
 from app.agents.competitor_analysis.agent import CompetitorDiscoveryAgent
 from app.agents.market_analysis.agent import MarketAnalysisAgent
 from app.agents.market_analysis.schemas import MarketAnalysisRequest, MarketAnalysisStatus
@@ -51,6 +49,8 @@ from app.graph.state import (
 )
 from app.schemas.agent1 import Agent1RunResponse
 from app.schemas.idea import StartupIdeaInput
+
+logger = logging.getLogger(__name__)
 
 GraphNode = Callable[[OrchestrationGraphState], Awaitable[OrchestrationGraphState]]
 Clock = Callable[[], float]

@@ -841,7 +841,9 @@ def _check_market_segments_vs_gtm(
             UndeterminedComparison(
                 category=category,
                 agents_involved=("agent2", "gtm_strategy"),
-                reason="Market primary_segments and/or GTM initial_customer_segment is unavailable.",
+                reason=(
+                    "Market primary_segments and/or GTM initial_customer_segment is unavailable."
+                ),
             )
         )
         return

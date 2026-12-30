@@ -282,7 +282,7 @@ RejectionClassification = Literal[
 
 
 class RejectedCompetitorDiagnostic(BaseModel):
-    """Structured record explaining why a discovered candidate was not promoted to a verified profile."""
+    """Structured record explaining why a discovered candidate was not promoted to a profile."""
 
     name: str = Field(..., min_length=1, max_length=200)
     rejection_classification: RejectionClassification
@@ -319,7 +319,7 @@ class CompetitorAnalysisDiagnostics(BaseModel):
 
 
 class CandidateCompetitorAlternative(BaseModel):
-    """Traceable possible alternative or inferred competitor retained separately from verified profiles.
+    """Traceable possible alternative or inferred competitor retained separately.
 
     Prevents strict offering-excerpt rules from silently discarding real players
     mentioned in retrieved sources, while clearly distinguishing them from
