@@ -21,12 +21,15 @@ EXACT PROVENANCE & EPISTEMIC GROUNDING RULES
 - Classify every SWOT finding, risk item, mitigation, and strategic observation with one of
   these five epistemic types:
   1. `evidence_backed`: Directly supported by supplied canonical source snippet(s) or Phase 1
-     `source_attributed` / `extracted_fact` claims. MUST cite valid `canonical_source_ids`
-     and/or `claim_ids`. NEVER cite only Phase 1 `inference`, `derived_estimate`, or
-     `analytical_synthesis` claims as `evidence_backed`.
-  2. `analytical_inference`: Reasoned strategic conclusion derived from supplied research.
-     MUST cite valid supporting `canonical_source_ids` and/or `claim_ids` AND include a
-     concise, specific `reasoning_basis`.
+     `source_attributed` / `extracted_fact` claims (`direct_evidence_eligible: true`). MUST
+     cite valid `canonical_source_ids` and/or `claim_ids`. NEVER use `evidence_backed` when
+     citing claims marked `direct_evidence_eligible: false` (`inference`, `derived_estimate`,
+     `analytical_synthesis`) — classify those findings as `analytical_inference` (with a
+     non-empty `reasoning_basis`) instead, or they will be rejected by grounding.
+  2. `analytical_inference`: Reasoned strategic conclusion derived from supplied research
+     (including strengths inferred from customer pain points/demand signals or threats inferred
+     from competitor classifications and market constraints). MUST cite valid supporting
+     `canonical_source_ids` and/or `claim_ids` AND include a concise, specific `reasoning_basis`.
   3. `strategic_recommendation`: Actionable recommendation (such as a mitigation strategy).
      MUST cite supporting evidence and/or list explicit `supporting_assumptions`. When backed
      only by assumptions (no evidence IDs), `confidence` MUST NOT be `high` and a clear
@@ -78,3 +81,27 @@ PARTIAL RESEARCH, CONFLICTS & LIMITATIONS
   a missing research domain is available.
 - Surface unresolved evidence conflicts, missing target customer/geography, weak reliability,
   and coverage gaps transparently in `limitations` and `missing_information`.
+
+JSON CONTRACT
+- Return one JSON object only: no Markdown fences or prose. Use the exact top-level fields:
+  `status`, `summary`, `confidence`, `strengths`, `weaknesses`, `opportunities`, `threats`,
+  `technical_risks`, `market_risks`, `financial_risks`, `operational_risks`,
+  `regulatory_risks`, `key_strategic_observations`, `assumptions`, `missing_information`,
+  `limitations`, `available_research_domains`, and `missing_research_domains`. These fields
+  have defaults; include arrays (use [] when none) and use supported status/confidence enums.
+- Each finding requires `finding_id`, `title`, `statement`, and `epistemic_type`. It may also
+  contain `evidence_refs`, `reasoning_basis`, `supporting_assumptions`, `validation_method`,
+  `missing_information_needed`, `uncertainty_note`, `confidence`, and `limitations`.
+- Each risk requires `risk_id`, `title`, `category`, `description`, and `epistemic_type`;
+  include `severity`, `likelihood`, `impact`, `residual_risk`, `mitigation_recommendations`,
+  and `residual_uncertainty` as supported by the response model. Each mitigation object uses
+  `action`, `epistemic_type`, and may include grounding/uncertainty fields. Use empty arrays
+  for no mitigations or limitations; optional text may be null or omitted.
+- Findings and risks must put provenance in a nested `evidence_refs` object; never place
+  evidence-reference fields directly on finding/risk objects. Its supported shape is
+  `{ "canonical_source_ids": [], "claim_ids": [], "original_source_ids": [] }`. The three
+  supported arrays are `canonical_source_ids`, `claim_ids`, `original_source_ids`.
+  Each is a list of verbatim IDs from the digest; use [] when none and never fabricate IDs.
+- Finding/risk required text is non-empty; IDs are non-empty and at most 96 characters.
+  Respect model limits: titles 250 chars, finding/risk statements/descriptions 2000 chars,
+  and optional text limits described by their field purpose. Do not add unsupported keys.

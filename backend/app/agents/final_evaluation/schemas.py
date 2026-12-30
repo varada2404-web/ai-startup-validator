@@ -13,6 +13,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.competitor_analysis.schemas import (
+    CandidateCompetitorAlternative,
+    CompetitorAnalysisDiagnostics,
     CompetitorProfile,
     CompetitorReport,
     CompetitorSearchStatus,
@@ -31,15 +33,26 @@ from app.agents.gtm_strategy.schemas import (
 )
 from app.agents.market_analysis.schemas import (
     ConfidenceLevel,
+    ConflictingMarketEstimate,
     CustomerPainPoint,
     CustomerSegment,
     DemandSignal,
+    EvidenceClassification,
+    EvidenceClassificationExplanation,
+    EvidenceReliability,
     GeographicOpportunity,
+    GeographyMatchStatus,
     IndustryOpportunity,
     MarketAnalysisResponse,
+    MarketEvidenceItem,
     MarketGrowth,
     MarketOverview,
+    MarketResearchRecoveryMetadata,
+    MarketSizeBreakdown,
     MarketSizeEstimate,
+    MarketSizeExclusionReason,
+    PricingAffordabilitySummary,
+    TierEligibilityAssessment,
 )
 from app.agents.mvp_recommendation.schemas import (
     EarlyAdopterProfile,
@@ -71,7 +84,12 @@ from app.graph.contracts import (
 )
 from app.graph.phase2_contracts import EvidenceConfidence, StrategicAssumption
 from app.graph.state import StrategicStatus
+from app.providers.llm_router import (
+    LLMProviderAttemptDetail,
+    StructuredOutputDiagnostics,
+)
 from app.schemas.agent1 import Agent1RunResponse
+from app.schemas.diagnostics import AgentResearchDiagnostics, ResearchOperationDiagnostic
 from app.schemas.idea import IdeaBrief
 
 EvaluationCompleteness = Literal[
@@ -138,6 +156,7 @@ class EvaluationMetadata(BaseModel):
     phase1_status: OrchestrationStatus | None = None
     phase2_status: StrategicStatus = StrategicStatus.NOT_STARTED
     completeness: EvaluationCompleteness
+    timed_out: bool = False
     composer_status: ComposerExecutionStatus = "succeeded"
     composer_version: str = Field(default="1.0.0", min_length=1, max_length=32)
 
@@ -208,6 +227,7 @@ class MarketAssessment(BaseModel):
     sam: MarketSizeEstimate | None = None
     som: MarketSizeEstimate | None = None
     market_size_discrepancies: list[str] = Field(default_factory=list)
+    market_size_breakdown: MarketSizeBreakdown | None = None
     growth_findings: MarketGrowth | None = None
     customer_segments: list[CustomerSegment] = Field(default_factory=list)
     pain_points: list[CustomerPainPoint] = Field(default_factory=list)
@@ -217,6 +237,10 @@ class MarketAssessment(BaseModel):
     assumptions_and_limitations: list[str] = Field(default_factory=list)
     agent_confidence: ConfidenceLevel | None = None
     canonical_source_ids: list[str] = Field(default_factory=list)
+    retained_market_evidence: list[MarketEvidenceItem] = Field(default_factory=list)
+    pricing_and_affordability: PricingAffordabilitySummary | None = None
+    conflicting_market_estimates: list[ConflictingMarketEstimate] = Field(default_factory=list)
+    research_recovery: MarketResearchRecoveryMetadata | None = None
     raw_output: MarketAnalysisResponse | None = None
 
 
@@ -235,6 +259,7 @@ class CompetitiveAssessment(BaseModel):
     search_status: CompetitorSearchStatus | None = None
     evidence_status: str | None = None
     competitors: list[CompetitorProfile] = Field(default_factory=list)
+    candidate_alternatives: list[CandidateCompetitorAlternative] = Field(default_factory=list)
     classification_notes: list[str] = Field(default_factory=list)
     evidence_backed_offerings: dict[str, list[str]] = Field(default_factory=dict)
     competitive_positioning_summary: str | None = None
@@ -243,6 +268,9 @@ class CompetitiveAssessment(BaseModel):
     unavailable_information: list[str] = Field(default_factory=list)
     search_and_evidence_limitations: list[str] = Field(default_factory=list)
     unsupported_claims_count: int = Field(default=0, ge=0)
+    diagnostics: CompetitorAnalysisDiagnostics = Field(
+        default_factory=CompetitorAnalysisDiagnostics
+    )
     canonical_source_ids: list[str] = Field(default_factory=list)
     raw_output: CompetitorReport | None = None
 
@@ -478,6 +506,59 @@ class ComposerError(BaseModel):
     section: str | None = Field(default=None, max_length=96)
 
 
+class MarketSizeCandidateDiagnostic(BaseModel):
+    """Visibility record for every extracted numeric market-size candidate in Agent 2."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    input_id: str | None = Field(default=None, max_length=64)
+    original_value: float
+    original_unit: str = Field(..., min_length=1, max_length=64)
+    normalized_value: float | None = None
+    currency: str | None = Field(default=None, max_length=16)
+    geography: str | None = Field(default=None, max_length=120)
+    market_definition: str | None = Field(default=None, max_length=500)
+    time_period: str | None = Field(default=None, max_length=64)
+    source_id: str | None = Field(default=None, max_length=64)
+    source_url: str | None = Field(default=None, max_length=2048)
+    source_title: str | None = Field(default=None, max_length=500)
+    published_date: str | None = Field(default=None, max_length=64)
+    retrieved_at: str | None = Field(default=None, max_length=64)
+    supporting_excerpt: str | None = Field(default=None, max_length=2000)
+    reliability: EvidenceReliability | None = None
+    evidence_classification: EvidenceClassification | None = None
+    geography_match_status: GeographyMatchStatus | None = None
+    eligible_for_tam_sam_som: bool
+    tier_eligibility: TierEligibilityAssessment | None = None
+    exclusion_code: MarketSizeExclusionReason | None = None
+    exclusion_reason: str | None = Field(default=None, max_length=500)
+    explanation: EvidenceClassificationExplanation | None = None
+
+
+class AgentLLMDiagnostics(BaseModel):
+    """Safe, secret-free LLM structured-output and provider-attempt diagnostics per agent."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    agent: str = Field(..., min_length=1, max_length=64)
+    operation: str | None = Field(default=None, max_length=96)
+    mode: str | None = Field(default=None, max_length=32)
+    provider: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=160)
+    total_attempts: int = Field(default=0, ge=0)
+    retry_count: int = Field(default=0, ge=0)
+    fallback_used: bool = False
+    attempted_providers: list[str] = Field(default_factory=list)
+    fallback_reason: str | None = Field(default=None, max_length=120)
+    error_category: str | None = Field(default=None, max_length=96)
+    http_status: int | None = None
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    structured_output: StructuredOutputDiagnostics | None = None
+    provider_attempts: list[LLMProviderAttemptDetail] = Field(default_factory=list)
+    error_code: str | None = Field(default=None, max_length=96)
+    error_message: str | None = Field(default=None, max_length=500)
+
+
 class AgentExecutionRecord(BaseModel):
     """Execution outcome, errors, attempts, and timing for one of the six agents."""
 
@@ -492,6 +573,8 @@ class AgentExecutionRecord(BaseModel):
     timing_ms: int | None = Field(default=None, ge=0)
     errors: list[AgentError] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+    research_diagnostics: AgentResearchDiagnostics | None = None
+    llm_diagnostics: AgentLLMDiagnostics | None = None
 
 
 class ExecutionLimitationReport(BaseModel):
@@ -500,6 +583,7 @@ class ExecutionLimitationReport(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     agent_records: list[AgentExecutionRecord] = Field(default_factory=list)
+    timed_out: bool = False
     timed_out_or_budget_exhausted_nodes: list[str] = Field(default_factory=list)
     skipped_agents: list[str] = Field(default_factory=list)
     insufficient_evidence_agents: list[str] = Field(default_factory=list)
@@ -511,6 +595,15 @@ class ExecutionLimitationReport(BaseModel):
     node_timings_ms: dict[str, int] = Field(default_factory=dict)
     node_attempts: dict[str, int] = Field(default_factory=dict)
     node_retries: dict[str, dict[str, object]] = Field(default_factory=dict)
+    research_operations_by_agent: dict[str, AgentResearchDiagnostics] = Field(
+        default_factory=dict
+    )
+    market_evidence_exclusions: list[MarketSizeCandidateDiagnostic] = Field(
+        default_factory=list
+    )
+    llm_diagnostics_by_agent: dict[str, AgentLLMDiagnostics] = Field(
+        default_factory=dict
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -539,6 +632,8 @@ class FinalEvaluationResponse(BaseModel):
 __all__ = [
     "AgentConfidenceEntry",
     "AgentExecutionRecord",
+    "AgentLLMDiagnostics",
+    "AgentResearchDiagnostics",
     "CompetitiveAssessment",
     "ComposerError",
     "ComposerExecutionStatus",
@@ -557,11 +652,13 @@ __all__ = [
     "IdeaResearchAssessment",
     "MVPRecommendationSection",
     "MarketAssessment",
+    "MarketSizeCandidateDiagnostic",
     "OverallWorkflowStatus",
     "ProvenanceReferenceAnomaly",
     "QualitativeConfidenceAssessment",
     "QualitativeConfidenceLevel",
     "RejectedStrategicFindingSummary",
+    "ResearchOperationDiagnostic",
     "SWOTRiskAssessmentSection",
     "SectionAvailability",
     "UndeterminedComparison",

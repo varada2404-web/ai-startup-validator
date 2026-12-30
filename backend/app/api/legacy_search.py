@@ -5,11 +5,12 @@ Exposes POST /api/search so other team members (Prajna's LLM extraction
 endpoint, Harshita's architecture layer) can call it over HTTP.
 """
 
+import re
 import threading
 from contextlib import nullcontext
 from functools import lru_cache
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from app.agents.web_search.legacy_tavily_agent import SearchError, TavilySearchAgent
@@ -47,14 +48,52 @@ def get_agent(request: Request) -> TavilySearchAgent:
 # Request / Response schemas
 # ---------------------------------------------------------------------------
 
+_LEGACY_LETTER_RE = re.compile(r"[A-Za-z]")
+
+
+def _validate_legacy_text(value: str, *, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or not _LEGACY_LETTER_RE.search(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "input_validation_failed",
+                "message": f"Field '{field_name}' must contain meaningful text, not only numbers or symbols.",
+                "stage": "input_validation",
+                "valid": False,
+                "field_errors": [
+                    {
+                        "valid": False,
+                        "field": field_name,
+                        "error_code": "invalid_search_input",
+                        "message": f"'{field_name}' must contain meaningful text, not only numbers or symbols.",
+                        "suggestion": "Enter a descriptive startup idea or search query.",
+                        "severity": "BLOCKING",
+                    }
+                ],
+            },
+        )
+    return cleaned
+
+
 class SearchRequest(BaseModel):
-    idea: str = Field(..., min_length=3, description="Startup idea to research")
+    idea: str = Field(..., min_length=3, max_length=1000, description="Startup idea to research")
     max_results: int = Field(default=5, ge=1, le=10)
 
 
 class SingleSearchRequest(BaseModel):
-    query: str = Field(..., min_length=3, description="Arbitrary search query")
+    query: str = Field(..., min_length=3, max_length=1000, description="Arbitrary search query")
     max_results: int = Field(default=5, ge=1, le=10)
+
+
+def validate_legacy_search_request(payload: SearchRequest) -> SearchRequest:
+    _validate_legacy_text(payload.idea, field_name="idea")
+    return payload
+
+
+def validate_legacy_single_search_request(payload: SingleSearchRequest) -> SingleSearchRequest:
+    _validate_legacy_text(payload.query, field_name="query")
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -63,8 +102,8 @@ class SingleSearchRequest(BaseModel):
 
 @router.post("/search", deprecated=True)
 def run_market_research(
-    payload: SearchRequest,
     request: Request,
+    payload: SearchRequest = Depends(validate_legacy_search_request),
     agent: TavilySearchAgent = Depends(get_agent),  # noqa: B008
 ):
     """
@@ -97,8 +136,8 @@ def run_market_research(
 
 @router.post("/search/single", deprecated=True)
 def run_single_search(
-    payload: SingleSearchRequest,
     request: Request,
+    payload: SingleSearchRequest = Depends(validate_legacy_single_search_request),
     agent: TavilySearchAgent = Depends(get_agent),  # noqa: B008
 ):
     """

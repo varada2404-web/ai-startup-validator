@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextvars import ContextVar
 import os
 import threading
 
@@ -9,6 +11,10 @@ import groq
 import httpx
 from groq import Groq
 from pydantic import BaseModel
+from app.providers.llm_budget import (
+    mark_current_provider_request_started,
+    remaining_llm_budget,
+)
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 DEFAULT_GROQ_TIMEOUT_SECONDS = 30.0
@@ -40,6 +46,70 @@ class GroqUnavailableError(GroqProviderError):
 
 class GroqInvalidResponseError(GroqProviderError):
     """Raised when Groq returns an empty or unreadable response."""
+
+
+def _extract_retry_after_seconds(exc: Exception) -> float | None:
+    """Extract numeric Retry-After seconds from an SDK/HTTP error response if present."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        val = float(raw.strip())
+        return max(0.0, val) if val >= 0.0 else None
+    except ValueError:
+        return None
+
+
+def _extract_groq_failed_generation(exc: Exception) -> str | None:
+    """Extract Groq's failed_generation text from a 400 json_validate_failed error body."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+        code = str(err_obj.get("code") or "").lower()
+        failed_gen = err_obj.get("failed_generation")
+        if code == "json_validate_failed" and isinstance(failed_gen, str) and failed_gen.strip():
+            return failed_gen.strip()
+    return None
+
+
+def _is_groq_json_validate_failed(exc: Exception) -> bool:
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+        if str(err_obj.get("code") or "").lower() == "json_validate_failed":
+            return True
+    return "json_validate_failed" in str(exc).lower()
+
+
+def _with_http_status(
+    error: GroqProviderError,
+    exc: Exception,
+    *,
+    failure_category: str | None = None,
+) -> GroqProviderError:
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        error.http_status = status_code
+    retry_after = _extract_retry_after_seconds(exc)
+    if retry_after is not None:
+        error.retry_after_seconds = retry_after  # type: ignore[attr-defined]
+    if failure_category is not None:
+        error.provider_failure_category = failure_category  # type: ignore[attr-defined]
+    return error
+
+
+def _is_groq_quota_exhaustion(exc: Exception) -> bool:
+    msg_lower = str(exc).lower()
+    return (
+        "insufficient_quota" in msg_lower
+        or "exceeded your current quota" in msg_lower
+        or "tokens per day" in msg_lower
+        or "quota" in msg_lower
+    )
 
 
 def _extract_groq_usage(completion: object) -> dict[str, int] | None:
@@ -75,10 +145,18 @@ class GroqProvider:
         self._model_override = model
         self._timeout_override = timeout_seconds
         self._usage_local = threading.local()
+        self._async_usage: ContextVar[dict[str, int] | None] = ContextVar(
+            f"groq_last_usage_{id(self)}", default=None
+        )
 
     @property
     def last_usage(self) -> dict[str, int] | None:
-        """Return token usage metadata from the most recent call on this thread, if available."""
+        """Return usage for this async task, or the most recent sync thread call."""
+        try:
+            if asyncio.current_task() is not None:
+                return self._async_usage.get()
+        except RuntimeError:
+            pass
         return getattr(self._usage_local, "usage", None)
 
     def _get_api_key(self) -> str:
@@ -123,12 +201,27 @@ class GroqProvider:
 
         if timeout_seconds <= 0:
             raise GroqConfigError("GROQ_TIMEOUT_SECONDS must be greater than zero.")
+        remaining = remaining_llm_budget()
+        if remaining is not None:
+            if remaining <= 0.0:
+                raise GroqTimeoutError("Groq request exceeded the active workflow deadline.")
+            timeout_seconds = min(timeout_seconds, remaining)
         return timeout_seconds
 
     def _create_client(self) -> Groq:
         api_key = self._get_api_key()
         timeout_seconds = self._get_timeout_seconds()
         return Groq(api_key=api_key, timeout=timeout_seconds)
+
+    def _create_async_client(self) -> groq.AsyncGroq:
+        """Create an async Groq client without SDK-managed request retries."""
+        api_key = self._get_api_key()
+        timeout_seconds = self._get_timeout_seconds()
+        return groq.AsyncGroq(
+            api_key=api_key,
+            timeout=timeout_seconds,
+            max_retries=0,
+        )
 
     def generate_json(
         self,
@@ -155,6 +248,7 @@ class GroqProvider:
         messages.append({"role": "user", "content": prompt})
 
         try:
+            mark_current_provider_request_started()
             completion = client.chat.completions.create(
                 model=model,
                 temperature=temperature,
@@ -162,16 +256,31 @@ class GroqProvider:
                 messages=messages,
             )
         except (TimeoutError, httpx.TimeoutException, groq.APITimeoutError) as exc:
-            raise GroqTimeoutError("Groq API request timed out.") from exc
+            err = GroqTimeoutError("Groq API request timed out.")
+            err.provider_failure_category = "provider_timeout"  # type: ignore[attr-defined]
+            raise err from exc
         except groq.RateLimitError as exc:
-            raise GroqRateLimitError("Groq API rate limit exceeded.") from exc
+            category = "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+            raise _with_http_status(
+                GroqRateLimitError("Groq API rate limit exceeded."),
+                exc,
+                failure_category=category,
+            ) from exc
         except (groq.AuthenticationError, groq.PermissionDeniedError) as exc:
-            raise GroqAuthError("Groq API authentication failed.") from exc
+            raise _with_http_status(
+                GroqAuthError("Groq API authentication failed."),
+                exc,
+                failure_category="auth_or_config_failure",
+            ) from exc
         except groq.APIStatusError as exc:
             status_code = getattr(exc, "status_code", None)
             msg_lower = str(exc).lower()
             if status_code in (408, 504):
-                raise GroqTimeoutError("Groq API request timed out.") from exc
+                raise _with_http_status(
+                    GroqTimeoutError("Groq API request timed out."),
+                    exc,
+                    failure_category="provider_timeout",
+                ) from exc
             if (
                 status_code == 429
                 or (
@@ -179,20 +288,40 @@ class GroqProvider:
                     and ("rate_limit" in msg_lower or "tokens per minute" in msg_lower)
                 )
             ):
-                raise GroqRateLimitError("Groq API rate limit exceeded.") from exc
+                category = "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+                raise _with_http_status(
+                    GroqRateLimitError("Groq API rate limit exceeded."),
+                    exc,
+                    failure_category=category,
+                ) from exc
             if status_code in (401, 403):
-                raise GroqAuthError("Groq API authentication failed.") from exc
-            raise GroqUnavailableError(
-                "Groq API request failed or service is unavailable."
+                raise _with_http_status(
+                    GroqAuthError("Groq API authentication failed."),
+                    exc,
+                    failure_category="auth_or_config_failure",
+                ) from exc
+            server_or_unknown = (
+                "provider_server_error"
+                if isinstance(status_code, int) and 500 <= status_code < 600
+                else "unknown_provider_error"
+            )
+            raise _with_http_status(
+                GroqUnavailableError("Groq API request failed or service is unavailable."),
+                exc,
+                failure_category=server_or_unknown,
             ) from exc
         except (groq.APIConnectionError, httpx.HTTPError, ConnectionError, OSError) as exc:
-            raise GroqUnavailableError("Unable to connect to the Groq API.") from exc
+            err = GroqUnavailableError("Unable to connect to the Groq API.")
+            err.provider_failure_category = "connection_failure"  # type: ignore[attr-defined]
+            raise err from exc
         except GroqProviderError:
             raise
         except Exception as exc:
-            raise GroqUnavailableError(
+            err = GroqUnavailableError(
                 "Unexpected error communicating with Groq API."
-            ) from exc
+            )
+            err.provider_failure_category = "unknown_provider_error"  # type: ignore[attr-defined]
+            raise err from exc
         finally:
             close = getattr(client, "close", None)
             if callable(close):
@@ -208,4 +337,133 @@ class GroqProvider:
         if not isinstance(content, str) or not content.strip():
             raise GroqInvalidResponseError("Groq returned an empty response.")
 
+        return content.strip()
+
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        """Generate structured JSON using the native asynchronous Groq SDK."""
+        client = self._create_async_client()
+        self._async_usage.set(None)
+        cancelled = False
+        try:
+            model = self._get_model()
+            messages: list[dict[str, str]] = []
+            if system_instruction:
+                sys_content = system_instruction
+                if "json" not in sys_content.lower():
+                    sys_content = f"{sys_content}\n\nReturn ONLY a valid JSON object."
+                messages.append({"role": "system", "content": sys_content})
+            else:
+                messages.append(
+                    {"role": "system", "content": "Return ONLY a valid JSON object."}
+                )
+            messages.append({"role": "user", "content": prompt})
+
+            try:
+                mark_current_provider_request_started()
+                completion = await client.chat.completions.create(
+                    model=model,
+                    temperature=temperature,
+                    response_format={"type": "json_object"},
+                    messages=messages,
+                )
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            except (TimeoutError, httpx.TimeoutException, groq.APITimeoutError) as exc:
+                err = GroqTimeoutError("Groq API request timed out.")
+                err.provider_failure_category = "provider_timeout"  # type: ignore[attr-defined]
+                raise err from exc
+            except groq.RateLimitError as exc:
+                category = "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+                raise _with_http_status(
+                    GroqRateLimitError("Groq API rate limit exceeded."),
+                    exc,
+                    failure_category=category,
+                ) from exc
+            except (groq.AuthenticationError, groq.PermissionDeniedError) as exc:
+                raise _with_http_status(
+                    GroqAuthError("Groq API authentication failed."),
+                    exc,
+                    failure_category="auth_or_config_failure",
+                ) from exc
+            except groq.APIStatusError as exc:
+                status_code = getattr(exc, "status_code", None)
+                msg_lower = str(exc).lower()
+                if status_code in (408, 504):
+                    raise _with_http_status(
+                        GroqTimeoutError("Groq API request timed out."),
+                        exc,
+                        failure_category="provider_timeout",
+                    ) from exc
+                if status_code == 429 or (
+                    status_code == 413
+                    and ("rate_limit" in msg_lower or "tokens per minute" in msg_lower)
+                ):
+                    category = "quota_exhaustion" if _is_groq_quota_exhaustion(exc) else "rate_limit"
+                    raise _with_http_status(
+                        GroqRateLimitError("Groq API rate limit exceeded."),
+                        exc,
+                        failure_category=category,
+                    ) from exc
+                if status_code in (401, 403):
+                    raise _with_http_status(
+                        GroqAuthError("Groq API authentication failed."),
+                        exc,
+                        failure_category="auth_or_config_failure",
+                    ) from exc
+                if status_code == 400 and _is_groq_json_validate_failed(exc):
+                    failed_gen = _extract_groq_failed_generation(exc)
+                    if failed_gen:
+                        return failed_gen
+                    raise _with_http_status(
+                        GroqInvalidResponseError(
+                            "Groq JSON mode rejected the generated output (json_validate_failed)."
+                        ),
+                        exc,
+                        failure_category="invalid_json",
+                    ) from exc
+                server_or_unknown = (
+                    "provider_server_error"
+                    if isinstance(status_code, int) and 500 <= status_code < 600
+                    else "unknown_provider_error"
+                )
+                raise _with_http_status(
+                    GroqUnavailableError("Groq API request failed or service is unavailable."),
+                    exc,
+                    failure_category=server_or_unknown,
+                ) from exc
+            except (groq.APIConnectionError, httpx.HTTPError, ConnectionError, OSError) as exc:
+                err = GroqUnavailableError("Unable to connect to the Groq API.")
+                err.provider_failure_category = "connection_failure"  # type: ignore[attr-defined]
+                raise err from exc
+            except GroqProviderError:
+                raise
+            except Exception as exc:
+                err = GroqUnavailableError(
+                    "Unexpected error communicating with Groq API."
+                )
+                err.provider_failure_category = "unknown_provider_error"  # type: ignore[attr-defined]
+                raise err from exc
+        finally:
+            try:
+                await client.close()
+            except BaseException as exc:
+                if not cancelled or isinstance(exc, asyncio.CancelledError):
+                    raise
+
+        self._async_usage.set(_extract_groq_usage(completion))
+        choices = getattr(completion, "choices", None)
+        if not choices:
+            raise GroqInvalidResponseError("Groq returned no completion choices.")
+        message = getattr(choices[0], "message", None)
+        content = getattr(message, "content", None)
+        if not isinstance(content, str) or not content.strip():
+            raise GroqInvalidResponseError("Groq returned an empty response.")
         return content.strip()

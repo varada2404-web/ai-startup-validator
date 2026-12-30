@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -39,6 +40,7 @@ from app.agents.market_analysis.schemas import (
     MarketQueryCategory,
     MarketSizeBreakdown,
     MarketSizeEstimate,
+    MarketSizingInput,
     MarketSizingMethod,
     MarketTrend,
     NumericMetricType,
@@ -209,6 +211,7 @@ def _agent2_output(
     *,
     status: MarketAnalysisStatus = MarketAnalysisStatus.COMPLETED,
     evidence: list[MarketEvidenceItem] | None = None,
+    market_size: MarketSizeBreakdown | None = None,
     tam: MarketSizeEstimate | None = None,
     sam: MarketSizeEstimate | None = None,
     som: MarketSizeEstimate | None = None,
@@ -249,7 +252,7 @@ def _agent2_output(
             target_geography=["India"],
             target_customer_segments=["Independent retail shops"],
         ),
-        market_size=MarketSizeBreakdown(
+        market_size=market_size or MarketSizeBreakdown(
             currency="USD",
             tam=default_tam,
             sam=default_sam,
@@ -574,8 +577,19 @@ def test_conservative_dedup_merges_exact_cross_agent_identity_and_preserves_dist
         query="retail competitors India",
         category="direct_competitors",
         text="Snippet from Agent 3 listing local retail POS tools.",
+        published_at=datetime(2025, 1, 15, tzinfo=UTC),
+        retrieved_at=datetime(2025, 2, 1, tzinfo=UTC),
+        provider_score=0.87,
+        provider_metadata={"result_type": "organic", "rank": 2},
         occurrences=[
-            SourceOccurrence(query="retail competitors India", category="direct_competitors")
+            SourceOccurrence(
+                query="retail competitors India",
+                category="direct_competitors",
+                published_at=datetime(2025, 1, 15, tzinfo=UTC),
+                retrieved_at=datetime(2025, 2, 1, tzinfo=UTC),
+                provider_score=0.87,
+                provider_metadata={"result_type": "organic", "rank": 2},
+            )
         ],
     )
     a3 = CompetitorReport(
@@ -619,6 +633,15 @@ def test_conservative_dedup_merges_exact_cross_agent_identity_and_preserves_dist
     assert merged.duplicate_count == 2
     assert merged.contributing_agents == ["agent1", "agent2", "agent3"]
     assert len(merged.origins) == 3
+    agent3_origin = next(origin for origin in merged.origins if origin.agent == "agent3")
+    assert agent3_origin.observations[0].published_at == datetime(2025, 1, 15, tzinfo=UTC)
+    assert agent3_origin.observations[0].retrieved_at == datetime(2025, 2, 1, tzinfo=UTC)
+    assert agent3_origin.observations[0].provider_score == 0.87
+    assert agent3_origin.observations[0].provider_metadata == {
+        "result_type": "organic",
+        "rank": 2,
+    }
+    assert merged.published_date == "2025-01-15"
     # All three distinct snippets preserved verbatim without rewriting!
     assert len(merged.snippets) == 3
     assert [s.agent for s in merged.snippets] == ["agent1", "agent2", "agent3"]
@@ -628,6 +651,43 @@ def test_conservative_dedup_merges_exact_cross_agent_identity_and_preserves_dist
         "agent2": ["SRC001", "SRC002"],
         "agent3": ["src_shared_003"],
     }
+
+
+def test_graph_aggregation_preserves_legacy_agent3_source_metadata_without_occurrences():
+    published_at = datetime(2025, 1, 15, tzinfo=UTC)
+    retrieved_at = datetime(2025, 2, 1, tzinfo=UTC)
+    source = EvidenceSource(
+        source_id="src_legacy_metadata",
+        url="https://competitor.example/about",
+        title="Competitor overview",
+        text="Competitor provides retail inventory software.",
+        published_at=published_at,
+        retrieved_at=retrieved_at,
+        provider_score=0.74,
+        provider_metadata={"rank": 3},
+    )
+    report = CompetitorReport(
+        idea="Retail inventory software",
+        sources=[source],
+        evidence_status="degraded",
+        search_status=CompetitorSearchStatus.SUCCEEDED,
+    )
+
+    bundle = aggregate_research_outputs(
+        agent1_status=AgentStatus.FAILED,
+        agent2_status=AgentStatus.FAILED,
+        agent3_status=AgentStatus.SUCCEEDED,
+        agent3_output=report,
+    )
+
+    canonical = bundle.canonical_sources[0]
+    assert canonical.published_date == published_at.isoformat()
+    origin = canonical.origins[0]
+    assert origin.agent == "agent3"
+    assert len(origin.observations) == 1
+    assert origin.observations[0].retrieved_at == retrieved_at
+    assert origin.observations[0].provider_score == 0.74
+    assert origin.observations[0].provider_metadata == {"rank": 3}
 
 
 def test_claim_id_normalizes_float_values_consistently():
@@ -675,7 +735,9 @@ def test_claim_normalization_preserves_all_five_epistemic_types_and_never_fabric
         currency="USD",
         geography="India",
         year=2025,
-        raw_excerpt="India retail software market reached $4.0 billion in 2025.",
+        raw_excerpt=(
+            "India retail businesses inventory management market reached $4.0 billion in 2025."
+        ),
     )
     a2_item = _market_evidence_item(source_id="SRC001", numeric_facts=[fact])
     tam = MarketSizeEstimate(
@@ -949,7 +1011,9 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
         currency="USD",
         geography="India",
         year=2025,
-        raw_excerpt="India retail software market reached $4.0 billion in 2025.",
+        raw_excerpt=(
+            "India retail businesses inventory management market reached $4.0 billion in 2025."
+        ),
     )
     f2 = ExtractedNumericFact(
         metric_type=NumericMetricType.MARKET_SIZE,
@@ -959,7 +1023,10 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
         currency="USD",
         geography="India",
         year=2025,
-        raw_excerpt="India retail software market estimated at USD 8,000 million in 2025.",
+        raw_excerpt=(
+            "India retail businesses inventory management market estimated at "
+            "USD 8,000 million in 2025."
+        ),
     )
     # Non-comparable scopes: Global (different geo) and INR (different currency).
     f_global = ExtractedNumericFact(
@@ -970,7 +1037,9 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
         currency="USD",
         geography="Global",
         year=2025,
-        raw_excerpt="Global retail software market reached $65 billion in 2025.",
+        raw_excerpt=(
+            "Global retail businesses inventory management market reached $65 billion in 2025."
+        ),
     )
     f_inr = ExtractedNumericFact(
         metric_type=NumericMetricType.MARKET_SIZE,
@@ -980,7 +1049,9 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
         currency="INR",
         geography="India",
         year=2025,
-        raw_excerpt="India retail software market reached INR 300 billion in 2025.",
+        raw_excerpt=(
+            "India retail businesses inventory management market reached INR 300 billion in 2025."
+        ),
     )
     # Compatible close CAGR values (11.0% vs 12.0%, diff 1.0pp < 3.0pp) -> NO conflict!
     cagr1 = ExtractedNumericFact(
@@ -1036,6 +1107,9 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
     non_comps = [
         c for c in bundle.conflicting_evidence if c.conflict_type == "non_comparable_scope"
     ]
+    unknown = [
+        c for c in bundle.conflicting_evidence if c.conflict_type == "unknown_comparability"
+    ]
     reported = [
         c for c in bundle.conflicting_evidence if c.conflict_type == "reported_discrepancy"
     ]
@@ -1052,6 +1126,19 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
     assert len(non_comps) == 1
     assert non_comps[0].resolution_status == "non_comparable"
     assert len(non_comps[0].positions) == 2
+    assert {p.geography for p in non_comps[0].positions} == {"Global", "India"}
+    assert {p.currency for p in non_comps[0].positions} == {"USD", "INR"}
+
+    # CAGR scopes match, but their excerpts do not identify the market. Preserve them as
+    # unknown comparability rather than asserting they are incompatible.
+    assert len(unknown) == 1
+    assert unknown[0].resolution_status == "unknown_comparability"
+    assert [p.value for p in unknown[0].positions] == [11.0, 12.0]
+    assert {p.reporting_period for p in unknown[0].positions} == {"2025-2030"}
+    assert {sid for p in unknown[0].positions for sid in p.canonical_source_ids} == {
+        bundle.canonical_sources[0].canonical_source_id,
+        bundle.canonical_sources[1].canonical_source_id,
+    }
 
     # Agent 2 reported discrepancy retained separately.
     assert len(reported) == 1
@@ -1059,6 +1146,217 @@ def test_numeric_conflict_detection_divergent_compatible_non_comparable_and_disc
 
     # unresolved_conflicts_count excludes non_comparable_scope!
     assert bundle.summary.unresolved_conflicts_count == 2
+
+
+def test_aggregation_preserves_market_sizing_ledger_and_formula_lineage():
+    estimate = MarketSizeEstimate(
+        value=10.0,
+        unit="million",
+        currency="USD",
+        method=MarketSizingMethod.BOTTOM_UP,
+        geography="India",
+        assumptions=["Explicit customer population and annual price."],
+        calculation="100 customers * USD 100,000/year = USD 10,000,000.",
+        source_ids=["SRC001"],
+        formula_id="bottom_up_tam",
+        formula_description="customer_count * annual_revenue_per_customer",
+        input_ids=["msi_customer", "msi_arpu"],
+    )
+    ledger = [
+        MarketSizingInput(
+            input_id="msi_customer", role="customer_count", value=100, unit="customers",
+            source_id="SRC001", excerpt="100 retailers", reliability=EvidenceReliability.INDUSTRY_REPORT,
+            origin="sourced_evidence", eligibility_status="eligible",
+        ),
+        MarketSizingInput(
+            input_id="msi_arpu", role="annual_revenue_per_customer", value=100000,
+            unit="currency_per_year", currency="USD", origin="user_assumption",
+            eligibility_status="eligible", rationale="User supplied price.",
+        ),
+    ]
+    breakdown = MarketSizeBreakdown(
+        currency="USD", tam=estimate,
+        sam=MarketSizeEstimate(value=None, method=MarketSizingMethod.UNAVAILABLE,
+            geography="India", unavailable_reason="Missing serviceable share."),
+        som=MarketSizeEstimate(value=None, method=MarketSizingMethod.UNAVAILABLE,
+            geography="India", unavailable_reason="Missing SAM."),
+        estimation_inputs=ledger,
+    )
+    bundle = aggregate_research_outputs(
+        agent1_status=AgentStatus.FAILED,
+        agent2_status=AgentStatus.SUCCEEDED,
+        agent2_output=_agent2_output(evidence=[_market_evidence_item()], market_size=breakdown),
+        agent3_status=AgentStatus.FAILED,
+    )
+    assert bundle.market_size_breakdown == breakdown
+    assert bundle.market_size_breakdown.tam.input_ids == ["msi_customer", "msi_arpu"]
+    assert (100 * 100000) / 1_000_000 == bundle.market_size_breakdown.tam.value
+
+
+def _aggregate_market_fact_claims(
+    facts: list[tuple[str, float, str, str, int]],
+) -> AggregatedResearchBundle:
+    evidence = []
+    for index, (definition, value, geography, excerpt, year) in enumerate(facts, start=1):
+        source_id = f"SRC{index:03d}"
+        fact = ExtractedNumericFact(
+            metric_type=NumericMetricType.MARKET_SIZE,
+            value=value,
+            normalized_value=value * 1_000_000_000,
+            unit="billion",
+            currency="USD",
+            geography=geography,
+            year=year,
+            raw_excerpt=excerpt,
+        )
+        evidence.append(
+            _market_evidence_item(
+                source_id=source_id,
+                url=f"https://market{index}.example/research",
+                title=definition,
+                claim=excerpt,
+                numeric_facts=[fact],
+                geography=geography,
+                reporting_period=str(year),
+            )
+        )
+    return aggregate_research_outputs(
+        agent1_status=AgentStatus.FAILED,
+        agent2_status=AgentStatus.SUCCEEDED,
+        agent2_output=_agent2_output(evidence=evidence),
+        agent3_status=AgentStatus.FAILED,
+    )
+
+
+def test_graph_does_not_conflict_different_market_definitions_at_same_scope():
+    bundle = _aggregate_market_fact_claims(
+        [
+            (
+                "India dental clinics practice management market",
+                4.0,
+                "India",
+                "India dental clinics practice management market size was $4 billion in 2025.",
+                2025,
+            ),
+            (
+                "India hospitals electronic health records market",
+                12.0,
+                "India",
+                "India hospitals electronic health records market size was $12 billion in 2025.",
+                2025,
+            ),
+        ]
+    )
+
+    assert not any(
+        conflict.conflict_type == "numeric_divergence"
+        for conflict in bundle.conflicting_evidence
+    )
+    non_comparable = [
+        conflict
+        for conflict in bundle.conflicting_evidence
+        if conflict.conflict_type == "non_comparable_scope"
+    ]
+    assert len(non_comparable) == 1
+    assert non_comparable[0].resolution_status == "non_comparable"
+    assert len(non_comparable[0].positions) == 2
+
+
+def test_graph_still_flags_divergent_values_for_comparable_market_definitions():
+    bundle = _aggregate_market_fact_claims(
+        [
+            (
+                "India retail businesses inventory management market",
+                4.0,
+                "India",
+                "India retail businesses inventory management market size was $4 billion in 2025.",
+                2025,
+            ),
+            (
+                "India retail businesses inventory management market",
+                8.0,
+                "India",
+                "India retail businesses inventory management market size was $8 billion in 2025.",
+                2025,
+            ),
+        ]
+    )
+
+    divergences = [
+        conflict
+        for conflict in bundle.conflicting_evidence
+        if conflict.conflict_type == "numeric_divergence"
+    ]
+    assert len(divergences) == 1
+    assert len(divergences[0].positions) == 2
+
+
+def test_graph_missing_or_ambiguous_market_definition_is_non_comparable():
+    bundle = _aggregate_market_fact_claims(
+        [
+            (
+                "India market size report",
+                4.0,
+                "India",
+                "India market size was $4 billion in 2025.",
+                2025,
+            ),
+            (
+                "India market size report",
+                12.0,
+                "India",
+                "India market size was $12 billion in 2025.",
+                2025,
+            ),
+            (
+                "India dental clinics and hospitals management market",
+                20.0,
+                "India",
+                "India dental clinics and hospitals management market size was $20 billion in 2025.",
+                2025,
+            ),
+        ]
+    )
+
+    assert not any(
+        conflict.conflict_type == "numeric_divergence"
+        for conflict in bundle.conflicting_evidence
+    )
+    assert any(
+        conflict.conflict_type == "non_comparable_scope"
+        and conflict.resolution_status == "non_comparable"
+        for conflict in bundle.conflicting_evidence
+    )
+
+
+def test_graph_different_periods_remain_non_comparable_for_same_market():
+    bundle = _aggregate_market_fact_claims(
+        [
+            (
+                "India retail businesses inventory management market",
+                4.0,
+                "India",
+                "India retail businesses inventory management market size was $4 billion in 2024.",
+                2024,
+            ),
+            (
+                "India retail businesses inventory management market",
+                12.0,
+                "India",
+                "India retail businesses inventory management market size was $12 billion in 2025.",
+                2025,
+            ),
+        ]
+    )
+
+    assert not any(
+        conflict.conflict_type == "numeric_divergence"
+        for conflict in bundle.conflicting_evidence
+    )
+    assert any(
+        conflict.conflict_type == "non_comparable_scope"
+        for conflict in bundle.conflicting_evidence
+    )
 
 
 # ---------------------------------------------------------------------------

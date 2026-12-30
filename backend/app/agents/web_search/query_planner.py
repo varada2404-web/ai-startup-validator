@@ -82,15 +82,26 @@ class QueryPlanner:
         prompt = build_query_planning_prompt(idea_brief)
 
         try:
-            result = self._llm_service.generate_structured(
-                prompt=prompt,
-                system_instruction=QUERY_PLANNER_SYSTEM_PROMPT,
-                response_schema=ResearchQueryPlan,
-            )
+            gen_kwargs: dict[str, object] = {
+                "prompt": prompt,
+                "system_instruction": QUERY_PLANNER_SYSTEM_PROMPT,
+                "response_schema": ResearchQueryPlan,
+            }
+            if isinstance(self._llm_service, LLMFallbackService):
+                gen_kwargs["operation"] = "query_planning"
+            result = self._llm_service.generate_structured(**gen_kwargs)
         except LLMInvalidOutputError as exc:
-            raise InvalidQueryPlanOutputError(str(exc), attempts=exc.attempts) from exc
+            err = InvalidQueryPlanOutputError(str(exc), attempts=exc.attempts)
+            raw_details = getattr(exc, "attempt_details", None)
+            if isinstance(raw_details, list):
+                err.attempt_details = list(raw_details)  # type: ignore[attr-defined]
+            raise err from exc
         except LLMOutputValidationError as exc:
-            raise QueryPlanValidationError(str(exc), attempts=exc.attempts) from exc
+            err = QueryPlanValidationError(str(exc), attempts=exc.attempts)
+            raw_details = getattr(exc, "attempt_details", None)
+            if isinstance(raw_details, list):
+                err.attempt_details = list(raw_details)  # type: ignore[attr-defined]
+            raise err from exc
 
         plan = result.data
 

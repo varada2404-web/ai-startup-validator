@@ -20,6 +20,11 @@ from app.schemas.contracts import (
     ValidationRequest,
     ValidationRun,
 )
+from app.services.input_validator import (
+    build_validation_http_error_detail,
+    validate_idea_only,
+    validate_submission,
+)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -45,6 +50,14 @@ async def discover_competitors(
     In demo mode or when analysis is unavailable, retrieved snippets are returned
     without heuristic competitor claims and with a degraded or insufficient evidence status.
     """
+    # Validate idea semantically BEFORE initializing providers or running Tavily/Gemini.
+    validation = validate_idea_only(payload.idea, min_length=10, max_length=1000)
+    if not validation.valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=build_validation_http_error_detail(validation),
+        )
+
     config = request.app.state.config
     # App-scoped search provider is owned and closed by the app lifespan, never here.
     raw_search_provider = request.app.state.pipeline_runner.provider
@@ -94,6 +107,22 @@ async def discover_competitors(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def create_validation(payload: ValidationRequest, request: Request) -> ValidationAccepted:
+    # Validate submission BEFORE acquiring live_submission_lock or enqueueing background tasks.
+    validation = validate_submission(
+        payload.idea,
+        payload.geography,
+        payload.target_customer,
+        require_geography=False,
+        max_idea_length=1000,
+    )
+    if not validation.valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=build_validation_http_error_detail(validation),
+        )
+    if validation.normalized_geography and validation.normalized_geography != payload.geography:
+        payload = payload.model_copy(update={"geography": validation.normalized_geography})
+
     store: RunStore = request.app.state.run_store
     runner: PipelineRunner = request.app.state.pipeline_runner
     mode = request.app.state.config.mode

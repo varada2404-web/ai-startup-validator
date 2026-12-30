@@ -17,6 +17,7 @@ import {
   createBadge,
   createEpistemicBadge,
   createExternalLink,
+  createInteractiveClassificationBadge,
   el,
   formatGrowthRate,
   formatLabel,
@@ -226,9 +227,13 @@ function renderSizeEstimateCard(label, estimate, fallbackCurrency, marketReport,
   const formatted = formatMarketSizeValue(estimate, fallbackCurrency);
   if (formatted) {
     top.append(createBadge(METHOD_LABELS[estimate.method] || formatLabel(estimate.method), "ok"));
+    if (estimate.tam_basis_type) {
+      top.append(createBadge(formatLabel(estimate.tam_basis_type), "model"));
+    }
     card.append(top);
     card.append(el("p", "market-size-number", formatted));
     appendField(card, "Geography", estimate.geography);
+    appendField(card, "Segment Scope", estimate.serviceable_or_obtainable_segment);
     appendField(card, "Reference Year", estimate.year);
     appendField(card, "Calculation", estimate.calculation);
     if (Array.isArray(estimate.assumptions) && estimate.assumptions.length > 0) {
@@ -325,6 +330,145 @@ export function renderMarketAssessmentSection(market, { onJumpToEvidence = null 
     sizeSub.append(discBox);
   }
   card.append(sizeSub);
+
+  // Market Evidence Ledger & Interactive Classifications (Stage 3)
+  const sizingInputs = Array.isArray(section.market_size_breakdown?.estimation_inputs)
+    ? section.market_size_breakdown.estimation_inputs.filter(
+        (entry) =>
+          entry &&
+          (entry.role === "market_size" || entry.origin === "user_assumption") &&
+          (entry.evidence_classification || entry.explanation),
+      )
+    : [];
+  const retainedEvidence = Array.isArray(section.retained_market_evidence)
+    ? section.retained_market_evidence.filter(
+        (item) => item && (item.evidence_classification || item.explanation),
+      )
+    : [];
+  if (sizingInputs.length > 0 || retainedEvidence.length > 0) {
+    const evSub = el("div", "tp-subsection");
+    evSub.append(
+      el(
+        "h4",
+        "tp-subsection-title",
+        "Market Evidence Classifications (Click Any Badge for Details)",
+      ),
+    );
+    const evGrid = el("div", "tp-grid-two");
+
+    for (const entry of sizingInputs) {
+      const eCard = el("article", "tp-subcard");
+      const top = el("div", "tp-badge-row");
+      top.append(
+        createInteractiveClassificationBadge(entry.evidence_classification, entry.explanation, {
+          onJumpToEvidence,
+        }),
+      );
+      const te = entry.tier_eligibility || entry.explanation?.tier_eligibility || null;
+      if (te) {
+        const eligibleTiers = [
+          te.tam_eligible ? "TAM" : null,
+          te.sam_eligible ? "SAM" : null,
+          te.som_eligible ? "SOM" : null,
+        ].filter(Boolean);
+        top.append(
+          createBadge(
+            eligibleTiers.length > 0
+              ? `Eligible: ${eligibleTiers.join(" / ")}`
+              : "Not Tier-Eligible",
+            eligibleTiers.length > 0 ? "ok" : "warn",
+          ),
+        );
+        if (te.actually_used && Array.isArray(te.used_in_tiers) && te.used_in_tiers.length > 0) {
+          top.append(createBadge(`Used: ${te.used_in_tiers.join(", ")}`, "user"));
+        }
+      } else if (entry.eligible_for_tam_sam_som !== null && entry.eligible_for_tam_sam_som !== undefined) {
+        top.append(
+          createBadge(
+            entry.eligible_for_tam_sam_som ? "Sizing Eligible" : "Contextual / Excluded",
+            entry.eligible_for_tam_sam_som ? "ok" : "warn",
+          ),
+        );
+      }
+      if (entry.geography_match_status) {
+        top.append(createBadge(formatLabel(entry.geography_match_status), "neutral"));
+      }
+      eCard.append(top);
+      const valText =
+        entry.original_value !== null && entry.original_value !== undefined
+          ? `${entry.currency ? `${entry.currency} ` : ""}${entry.original_value} ${entry.original_unit || entry.unit || ""}`.trim()
+          : `${entry.currency ? `${entry.currency} ` : ""}${entry.value} ${entry.unit || ""}`.trim();
+      eCard.append(el("h4", "", `${formatLabel(entry.role)}: ${valText}`));
+      if (entry.excerpt) {
+        eCard.append(el("p", "swot-finding-detail", entry.excerpt));
+      }
+      appendField(eCard, "Geography", entry.fact_geography || entry.geography || "Unspecified");
+      appendField(eCard, "Reporting Period", entry.reporting_period);
+      if (entry.source_url) {
+        eCard.append(createExternalLink(entry.source_url, entry.source_title || entry.source_url, "source-url"));
+      }
+      if (entry.source_id) {
+        appendEvidenceRefs(eCard, [entry.source_id], { onJump: onJumpToEvidence });
+      }
+      evGrid.append(eCard);
+    }
+
+    // Also show retained qualitative/contextual sources not already represented in sizingInputs
+    const shownSourceIds = new Set(sizingInputs.map((i) => i.source_id).filter(Boolean));
+    for (const item of retainedEvidence) {
+      if (shownSourceIds.has(item.source_id)) continue;
+      const rCard = el("article", "tp-subcard");
+      const top = el("div", "tp-badge-row");
+      top.append(
+        createInteractiveClassificationBadge(item.evidence_classification, item.explanation, {
+          onJumpToEvidence,
+        }),
+      );
+      if (item.reliability) {
+        top.append(createBadge(formatLabel(item.reliability), "model"));
+      }
+      rCard.append(top);
+      rCard.append(el("h4", "", item.title || item.source_id || "Market Evidence"));
+      if (item.claim) rCard.append(el("p", "swot-finding-detail", item.claim));
+      if (item.url) rCard.append(createExternalLink(item.url, item.url, "source-url"));
+      if (item.source_id) appendEvidenceRefs(rCard, [item.source_id], { onJump: onJumpToEvidence });
+      evGrid.append(rCard);
+    }
+
+    evSub.append(evGrid);
+    card.append(evSub);
+  }
+
+  // Pricing & Affordability Summary (Stage 3)
+  if (section.pricing_and_affordability) {
+    const pr = section.pricing_and_affordability;
+    const prSub = el("div", "tp-subsection");
+    prSub.append(el("h4", "tp-subsection-title", "Pricing & Affordability Benchmarks"));
+    const prBox = el("div", "tp-subcard");
+    appendLabeledList(prBox, "Pricing Benchmarks", pr.pricing_benchmarks);
+    appendLabeledList(prBox, "Monthly Pricing", pr.monthly_prices);
+    appendLabeledList(prBox, "Annual Pricing", pr.annual_prices);
+    appendLabeledList(prBox, "ARPU / Annual Spending", pr.arpu_estimates);
+    appendLabeledList(prBox, "Spending Assumptions", pr.spending_assumptions);
+    appendEvidenceRefs(prBox, pr.source_ids, { onJump: onJumpToEvidence });
+    prSub.append(prBox);
+    card.append(prSub);
+  }
+
+  // Autonomous Follow-Up Research Summary (Stage 3)
+  if (section.research_recovery?.triggered) {
+    const rec = section.research_recovery;
+    const recBox = el("div", "tp-callout tp-callout-info");
+    recBox.append(el("strong", "", "Autonomous Follow-Up Market Research: "));
+    recBox.append(
+      el(
+        "span",
+        "",
+        `Executed ${rec.queries_executed || 0} follow-up query(ies) for gap '${formatLabel(rec.trigger_reason)}' (${rec.newly_added_sources_count || 0} new source(s) added).`,
+      ),
+    );
+    card.append(recBox);
+  }
 
   // Growth & CAGR
   if (section.growth_findings) {
@@ -560,8 +704,9 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
       const cCard = el("article", "tp-subcard");
       const top = el("div", "tp-badge-row");
       top.append(el("h4", "", comp.name || "Unnamed Competitor"));
-      const [clsLabel, clsVariant] = COMPETITOR_CLASS_LABELS[comp.classification] || [
-        formatLabel(comp.classification || "unknown"),
+      top.append(createBadge("Verified", "succeeded"));
+      const [clsLabel, clsVariant] = COMPETITOR_CLASS_LABELS[comp.classification || comp.competitor_type] || [
+        formatLabel(comp.classification || comp.competitor_type || "unknown"),
         "neutral",
       ];
       top.append(createBadge(clsLabel, clsVariant === "danger" ? "missing" : clsVariant));
@@ -641,6 +786,84 @@ export function renderCompetitiveAssessmentSection(competitive, { onJumpToEviden
     profilesSub.append(grid);
   }
   card.append(profilesSub);
+
+  // Possible Alternatives / Inferred Competitors (kept strictly separate from confirmed profiles)
+  const altList = Array.isArray(section.candidate_alternatives)
+    ? section.candidate_alternatives
+    : Array.isArray(section.raw_output?.candidate_alternatives)
+      ? section.raw_output.candidate_alternatives
+      : [];
+  if (altList.length > 0) {
+    const altSub = el("div", "tp-subsection");
+    altSub.append(
+      el(
+        "h4",
+        "tp-subsection-title",
+        `Potential Competitors & Adjacent Alternatives (${altList.length})`,
+      ),
+    );
+    altSub.append(
+      el(
+        "p",
+        "tp-section-lead",
+        "Relevant candidates discovered in retrieved sources without full verbatim offering verification; displayed separately from verified competitors.",
+      ),
+    );
+    const altGrid = el("div", "tp-grid-two");
+    for (const alt of altList) {
+      const aCard = el("article", "tp-subcard");
+      const aTop = el("div", "tp-badge-row");
+      aTop.append(el("h4", "", alt.name || "Unnamed Candidate"));
+      const cat =
+        alt.candidate_category ||
+        (alt.competitor_type === "indirect" || alt.competitor_type === "substitute"
+          ? "adjacent"
+          : "potential");
+      aTop.append(
+        createBadge(
+          cat === "adjacent" ? "Adjacent Alternative" : "Potential Competitor",
+          cat === "adjacent" ? "neutral" : "warn",
+        ),
+      );
+      if (alt.competitor_type && alt.competitor_type !== "unknown") {
+        aTop.append(createBadge(formatLabel(alt.competitor_type), "neutral"));
+      }
+      const clsStr = alt.evidence_classification || "inferred";
+      aTop.append(createBadge(formatLabel(clsStr), clsStr === "partially_supported" ? "warn" : "neutral"));
+      aCard.append(aTop);
+      if (alt.website) {
+        const siteRow = el("div", "orchestration-field");
+        siteRow.append(el("span", "orchestration-field-label", "Website"));
+        siteRow.append(createExternalLink(alt.website, alt.website, "source-url"));
+        aCard.append(siteRow);
+      }
+      if (alt.classification_basis) {
+        appendField(aCard, "Product / Market Overlap & Basis", alt.classification_basis);
+      }
+      if (Array.isArray(alt.verification_limitations) && alt.verification_limitations.length > 0) {
+        appendLabeledList(aCard, "Verification Limitations", alt.verification_limitations);
+      } else if (alt.retention_reason) {
+        appendField(aCard, "Verification Limitation", formatLabel(alt.retention_reason));
+      }
+      if (alt.supporting_excerpt) {
+        appendField(aCard, "Supporting Excerpt", alt.supporting_excerpt);
+      }
+      if (Array.isArray(alt.source_urls) && alt.source_urls.length > 0) {
+        const urlRow = el("div", "orchestration-field");
+        urlRow.append(el("span", "orchestration-field-label", "Source Links"));
+        for (const srcUrl of alt.source_urls) {
+          urlRow.append(createExternalLink(srcUrl, srcUrl, "source-url"));
+        }
+        aCard.append(urlRow);
+      }
+      if (Array.isArray(alt.source_ids) && alt.source_ids.length > 0) {
+        appendEvidenceRefs(aCard, alt.source_ids, { onJump: onJumpToEvidence });
+      }
+      altGrid.append(aCard);
+    }
+    altSub.append(altGrid);
+    card.append(altSub);
+  }
 
   // Market Gaps & Attributed Gap Claims
   const hasGaps = Array.isArray(section.market_gaps) && section.market_gaps.length > 0;

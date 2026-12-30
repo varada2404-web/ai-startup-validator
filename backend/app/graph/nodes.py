@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import logging
 import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
+
+logger = logging.getLogger(__name__)
 
 from app.agents.competitor_analysis.agent import CompetitorDiscoveryAgent
 from app.agents.market_analysis.agent import MarketAnalysisAgent
@@ -235,6 +238,27 @@ def _node_observability_update(
     return update
 
 
+def _extract_sanitized_llm_attempts(exc: BaseException) -> list[dict[str, object]]:
+    """Extract schema-validated, secret-free LLM provider attempt records from an exception."""
+    from app.providers.llm_router import LLMProviderAttemptDetail
+
+    raw = getattr(exc, "attempt_details", None)
+    if not isinstance(raw, list) or not raw:
+        return []
+    sanitized: list[dict[str, object]] = []
+    for item in raw:
+        if isinstance(item, LLMProviderAttemptDetail):
+            sanitized.append(item.model_dump(mode="json"))
+        elif isinstance(item, dict):
+            try:
+                sanitized.append(
+                    LLMProviderAttemptDetail.model_validate(item).model_dump(mode="json")
+                )
+            except Exception:
+                continue
+    return sanitized
+
+
 def _failed_result_for_exception(agent: AgentName, exc: BaseException) -> AgentResult:
     classification = classify_exception(exc)
     return AgentResult(
@@ -346,6 +370,11 @@ def make_agent1_node(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            logger.warning(
+                "Agent 1 node pre-execution raised %s",
+                type(exc).__name__,
+                exc_info=exc,
+            )
             failed = _failed_result_for_exception(AgentName.AGENT1, exc)
             return {
                 **deadline_fields,
@@ -373,6 +402,7 @@ def make_agent1_node(
         retries = 0
         retry_reasons: list[str] = []
         backoff_durations: list[float] = []
+        failed_llm_attempts: list[dict[str, object]] = []
 
         while True:
             if attempts > 0:
@@ -390,6 +420,7 @@ def make_agent1_node(
                         "agent1_status": failed.status,
                         "agent1_output": None,
                         "agent1_errors": failed.errors,
+                        "agent1_llm_attempt_details": failed_llm_attempts,
                         "agent1_attempts": attempts,
                         **_node_observability_update(
                             NODE_AGENT1,
@@ -443,6 +474,13 @@ def make_agent1_node(
             else:
                 break
 
+            failed_llm_attempts.extend(_extract_sanitized_llm_attempts(last_exc))
+            logger.warning(
+                "Agent 1 node attempt %s raised %s",
+                attempts,
+                type(last_exc).__name__,
+                exc_info=last_exc,
+            )
             classification = classify_exception(last_exc)
             sync_worker_may_be_running = timed_out or not worker_completed.is_set()
             decision = evaluate_retry_eligibility(
@@ -465,6 +503,7 @@ def make_agent1_node(
                     "agent1_status": failed.status,
                     "agent1_output": None,
                     "agent1_errors": failed.errors,
+                    "agent1_llm_attempt_details": failed_llm_attempts,
                     "agent1_attempts": attempts,
                     **_node_observability_update(
                         NODE_AGENT1,
@@ -498,6 +537,7 @@ def make_agent1_node(
                     "agent1_status": failed.status,
                     "agent1_output": None,
                     "agent1_errors": failed.errors,
+                    "agent1_llm_attempt_details": failed_llm_attempts,
                     "agent1_attempts": attempts,
                     **_node_observability_update(
                         NODE_AGENT1,
@@ -685,9 +725,15 @@ def make_agent2_node(
 
             attempts += 1
             worker_completed = threading.Event()
+            stop_event = threading.Event()
+            agent2_accepts_stop_event = _supports_explicit_kwarg(
+                agent2_agent.run, "stop_event"
+            )
 
             def _invoke_agent2() -> object:
                 try:
+                    if agent2_accepts_stop_event:
+                        return agent2_agent.run(a2_request, stop_event=stop_event)
                     return agent2_agent.run(a2_request)
                 finally:
                     worker_completed.set()
@@ -696,18 +742,28 @@ def make_agent2_node(
             try:
                 # Note: asyncio.timeout unblocks the awaiting coroutine on expiration,
                 # but Python cannot forcibly kill a running synchronous worker thread.
+                # Setting stop_event cooperatively prevents queued searches from starting.
                 async with asyncio.timeout(node_timeout) as timeout_cm:
                     a2_output = await asyncio.to_thread(_invoke_agent2)
             except asyncio.CancelledError:
+                stop_event.set()
                 raise
             except TimeoutError as exc:
                 timed_out = timeout_cm.expired()
+                if timed_out:
+                    stop_event.set()
                 last_exc: Exception = exc
             except Exception as exc:
                 last_exc = exc
             else:
                 break
 
+            logger.warning(
+                "Agent 2 node attempt %s raised %s",
+                attempts,
+                type(last_exc).__name__,
+                exc_info=last_exc,
+            )
             classification = classify_exception(last_exc)
             sync_worker_may_be_running = timed_out or not worker_completed.is_set()
             decision = evaluate_retry_eligibility(
@@ -898,6 +954,11 @@ def make_agent3_node(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            logger.warning(
+                "Agent 3 node pre-execution raised %s",
+                type(exc).__name__,
+                exc_info=exc,
+            )
             failed = _failed_result_for_exception(AgentName.AGENT3, exc)
             return {
                 "agent3_status": failed.status,
@@ -985,6 +1046,12 @@ def make_agent3_node(
             else:
                 break
 
+            logger.warning(
+                "Agent 3 node attempt %s raised %s",
+                attempts,
+                type(last_exc).__name__,
+                exc_info=last_exc,
+            )
             classification = classify_exception(last_exc)
             decision = evaluate_retry_eligibility(
                 last_exc,

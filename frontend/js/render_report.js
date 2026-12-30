@@ -19,7 +19,9 @@ import {
   createBadge,
   createEpistemicBadge,
   createExternalLink,
+  createInteractiveClassificationBadge,
   el,
+  formatErrorMessage,
   formatLabel,
   formatScore,
   formatTimestamp,
@@ -307,12 +309,11 @@ function renderCrossAgentConsistencySection(consistency, { onJumpToEvidence = nu
     const grid = el("div", "tp-grid-two");
     for (const u of undet) {
       const uCard = el("div", "tp-subcard");
-      uCard.append(el("h4", "", formatLabel(u.comparison_name || "Undetermined Check")));
+      uCard.append(el("h4", "", formatLabel(u.category || "Undetermined Check")));
       if (Array.isArray(u.agents_involved) && u.agents_involved.length > 0) {
         appendField(uCard, "Agents", u.agents_involved.map(formatLabel).join(", "));
       }
       appendField(uCard, "Reason", u.reason);
-      appendLabeledList(uCard, "Missing Inputs", u.missing_inputs);
       grid.append(uCard);
     }
     uSub.append(grid);
@@ -325,7 +326,10 @@ function renderCrossAgentConsistencySection(consistency, { onJumpToEvidence = nu
 // ---------------------------------------------------------------------------
 // 10. Evidence & Confidence Library
 // ---------------------------------------------------------------------------
-function renderEvidenceConfidenceSection(evidenceSection) {
+function renderEvidenceConfidenceSection(
+  evidenceSection,
+  { marketAssessment = null, onJumpToEvidence = null } = {},
+) {
   const ec = evidenceSection || {};
   const card = el("section", "report-section-card");
   card.id = "evidence-confidence";
@@ -350,13 +354,21 @@ function renderEvidenceConfidenceSection(evidenceSection) {
     const qcBox = el("div", "tp-subcard");
     const qHead = el("div", "tp-badge-row");
     qHead.append(el("h4", "", "Qualitative Evidence Confidence Summary"));
-    if (qc.overall_level) {
-      qHead.append(createBadge(`Overall Level: ${formatLabel(qc.overall_level)}`, statusBadgeVariant(qc.overall_level === "high" ? "succeeded" : qc.overall_level === "low" ? "failed" : "partial")));
+    if (qc.level) {
+      const confidenceStatus = {
+        high: "succeeded",
+        moderate_with_caveats: "partial",
+        low: "failed",
+        unavailable: "waiting",
+      }[qc.level] || "partial";
+      qHead.append(createBadge(`Level: ${formatLabel(qc.level)}`, statusBadgeVariant(confidenceStatus)));
     }
     qcBox.append(qHead);
-    if (qc.summary) qcBox.append(el("p", "swot-finding-detail", qc.summary));
-    appendLabeledList(qcBox, "Strength Factors", qc.strength_factors);
-    appendLabeledList(qcBox, "Downgrade / Risk Factors", qc.downgrade_factors);
+    appendField(qcBox, "Rationale", qc.rationale);
+    appendField(qcBox, "Aggregation Note", qc.aggregation_note);
+    if (Array.isArray(qc.key_limitations) && qc.key_limitations.length > 0) {
+      appendField(qcBox, "Key Limitations", qc.key_limitations);
+    }
     card.append(qcBox);
   }
 
@@ -367,9 +379,10 @@ function renderEvidenceConfidenceSection(evidenceSection) {
     for (const entry of ec.per_agent_confidence) {
       const pCard = el("div", "tp-subcard");
       pCard.append(el("h4", "", formatLabel(entry.agent || "Agent")));
-      if (entry.native_confidence) appendField(pCard, "Native Confidence", formatLabel(entry.native_confidence));
-      if (typeof entry.native_score === "number") appendField(pCard, "Native Score", formatScore(entry.native_score));
-      if (entry.rationale) pCard.append(el("p", "swot-finding-detail", entry.rationale));
+      appendField(pCard, "Native Metric", entry.native_metric_name);
+      appendField(pCard, "Native Value", entry.native_value);
+      appendField(pCard, "Scale", entry.scale_description);
+      appendField(pCard, "Availability", entry.availability);
       grid.append(pCard);
     }
     paSub.append(grid);
@@ -421,27 +434,26 @@ function renderEvidenceConfidenceSection(evidenceSection) {
   card.append(srcSub);
 
   // Original ID Mappings
-  if (Array.isArray(ec.original_source_id_mappings) && ec.original_source_id_mappings.length > 0) {
+  const sourceMappings = ec.original_source_id_mappings && typeof ec.original_source_id_mappings === "object" && !Array.isArray(ec.original_source_id_mappings)
+    ? Object.entries(ec.original_source_id_mappings).filter(([originalId, canonicalId]) => typeof originalId === "string" && originalId.trim() && typeof canonicalId === "string" && canonicalId.trim())
+    : [];
+  if (sourceMappings.length > 0) {
     const mapSub = el("div", "tp-subsection");
     mapSub.append(el("h4", "tp-subsection-title", "Original Source ID Mappings"));
     const wrap = el("div", "tp-table-wrap");
     const table = el("table", "tp-table");
     const thead = el("thead");
     const hr = el("tr");
-    for (const h of ["Agent", "Original ID", "Canonical ID", "URL"]) hr.append(el("th", "", h));
+    for (const h of ["Origin", "Original ID", "Canonical ID"]) hr.append(el("th", "", h));
     thead.append(hr);
     table.append(thead);
     const tbody = el("tbody");
-    for (const m of ec.original_source_id_mappings) {
+    for (const [originalId, canonicalId] of sourceMappings) {
       const tr = el("tr");
-      const urlCell = el("td");
-      if (m.url) urlCell.append(createExternalLink(m.url, m.url, "source-url"));
-      else urlCell.textContent = "—";
       tr.append(
-        el("td", "", formatLabel(m.agent || "—")),
-        el("td", "", m.original_source_id || "—"),
-        el("td", "", m.canonical_source_id || "—"),
-        urlCell,
+        el("td", "", originalId.split(":")[0] || "—"),
+        el("td", "", originalId),
+        el("td", "", canonicalId),
       );
       tbody.append(tr);
     }
@@ -478,21 +490,39 @@ function renderEvidenceConfidenceSection(evidenceSection) {
     const table = el("table", "tp-table");
     const thead = el("thead");
     const hr = el("tr");
-    for (const h of ["Metric", "Value", "Unit / Currency", "Geography", "Period", "Source IDs"]) {
+    for (const h of ["Metric", "Value", "Normalized Value", "Unit", "Currency", "Geography", "Period", "Canonical Source", "Original Source", "Originating Agent", "Claim", "Source Excerpt"]) {
       hr.append(el("th", "", h));
     }
     thead.append(hr);
     table.append(thead);
     const tbody = el("tbody");
     for (const nf of ec.numeric_facts) {
+      const record = nf && typeof nf === "object" && !Array.isArray(nf) ? nf : {};
+      const fact = record.fact && typeof record.fact === "object" && !Array.isArray(record.fact)
+        ? record.fact
+        : {};
+      const cellText = (value) => {
+        if (typeof value === "number") return Number.isFinite(value) ? String(value) : "—";
+        if (typeof value === "string" && value.trim()) return value.trim();
+        return "—";
+      };
+      const year = cellText(fact.year);
+      const forecastPeriod = cellText(fact.forecast_period);
+      const period = [year, forecastPeriod].filter((value) => value !== "—").join(" · ") || "—";
       const tr = el("tr");
       tr.append(
-        el("td", "", formatLabel(nf.metric_type || nf.label || "Metric")),
-        el("td", "", nf.value ?? "—"),
-        el("td", "", [nf.currency, nf.unit].filter(Boolean).join(" ") || "—"),
-        el("td", "", nf.geography || "—"),
-        el("td", "", nf.year || nf.period || "—"),
-        el("td", "", Array.isArray(nf.canonical_source_ids) ? nf.canonical_source_ids.join(", ") : Array.isArray(nf.source_ids) ? nf.source_ids.join(", ") : "—"),
+        el("td", "", typeof fact.metric_type === "string" && fact.metric_type.trim() ? formatLabel(fact.metric_type) : "Metric"),
+        el("td", "", cellText(fact.value)),
+        el("td", "", cellText(fact.normalized_value)),
+        el("td", "", cellText(fact.unit)),
+        el("td", "", cellText(fact.currency)),
+        el("td", "", cellText(fact.geography)),
+        el("td", "", period),
+        el("td", "", cellText(record.canonical_source_id)),
+        el("td", "", cellText(record.original_source_id)),
+        el("td", "", cellText(record.originating_agent)),
+        el("td", "", cellText(record.claim_id)),
+        el("td", "", cellText(fact.raw_excerpt)),
       );
       tbody.append(tr);
     }
@@ -572,13 +602,78 @@ function renderEvidenceConfidenceSection(evidenceSection) {
     card.append(sgSub);
   }
 
+  // Conflicting Market Estimates (Agent 02 comparable conflicts, each source listed separately)
+  const marketConflicts = Array.isArray(marketAssessment?.conflicting_market_estimates)
+    ? marketAssessment.conflicting_market_estimates
+    : [];
+  if (marketConflicts.length > 0) {
+    const mcSub = el("div", "tp-subsection");
+    mcSub.append(
+      el("h4", "tp-subsection-title", `Conflicting Market Estimates (${marketConflicts.length})`),
+    );
+    const mcGrid = el("div", "tp-grid-two");
+    for (const conflict of marketConflicts) {
+      const cCard = el("article", "tp-subcard");
+      const top = el("div", "tp-badge-row");
+      top.append(
+        createInteractiveClassificationBadge(
+          "CONFLICTING",
+          {
+            classification: "CONFLICTING",
+            classification_reason: conflict.difference_explanation || "Comparable sources disagree.",
+            supporting_sources: Array.isArray(conflict.estimates) ? conflict.estimates : [],
+            calculation_eligibility: !conflict.prevents_direct_calculation,
+            calculation_exclusion_reason: conflict.prevents_direct_calculation
+              ? conflict.selection_rationale || "Conflicting estimates prevented direct calculation."
+              : null,
+            uncertainty_explanation: conflict.selection_rationale || null,
+          },
+          { onJumpToEvidence },
+        ),
+      );
+      if (conflict.scope_label) top.append(createBadge(conflict.scope_label, "neutral"));
+      if (conflict.currency) top.append(createBadge(conflict.currency, "model"));
+      cCard.append(top);
+      if (conflict.difference_explanation) {
+        cCard.append(el("p", "swot-finding-detail", conflict.difference_explanation));
+      }
+      if (conflict.selection_rationale) {
+        appendField(cCard, "Selection Rationale", conflict.selection_rationale);
+      }
+      if (Array.isArray(conflict.estimates) && conflict.estimates.length > 0) {
+        for (const estRef of conflict.estimates) {
+          const sRow = el("div", "ec-source-item");
+          const sBadges = el("div", "tp-badge-row");
+          if (estRef.reported_value) sBadges.append(createBadge(estRef.reported_value, "user"));
+          if (estRef.reliability) sBadges.append(createBadge(formatLabel(estRef.reliability), "model"));
+          sRow.append(sBadges);
+          if (estRef.url) {
+            sRow.append(createExternalLink(estRef.url, estRef.title || estRef.url, "source-url"));
+          } else if (estRef.title) {
+            sRow.append(el("p", "swot-finding-text", estRef.title));
+          }
+          if (estRef.excerpt) sRow.append(el("p", "swot-finding-detail", estRef.excerpt));
+          appendEvidenceRefs(
+            sRow,
+            [estRef.canonical_source_id || estRef.source_id].filter(Boolean),
+            { onJump: onJumpToEvidence },
+          );
+          cCard.append(sRow);
+        }
+      }
+      mcGrid.append(cCard);
+    }
+    mcSub.append(mcGrid);
+    card.append(mcSub);
+  }
+
   return card;
 }
 
 // ---------------------------------------------------------------------------
 // 11. Execution & Limitations Diagnostics
 // ---------------------------------------------------------------------------
-function renderDiagnosticsSection(diagnostics) {
+function renderDiagnosticsSection(diagnostics, { onJumpToEvidence = null } = {}) {
   const diag = diagnostics || {};
   const card = el("section", "report-section-card");
   card.id = "execution-diagnostics";
@@ -636,15 +731,20 @@ function renderDiagnosticsSection(diagnostics) {
     for (const rec of records) {
       const tr = el("tr");
       const notes = [
-        ...(Array.isArray(rec.errors) ? rec.errors : []),
+        ...(Array.isArray(rec.errors) ? rec.errors.map(formatErrorMessage) : []),
         ...(Array.isArray(rec.limitations) ? rec.limitations : []),
       ];
+      const llmDiag = rec.llm_diagnostics;
+      const attemptsLabel =
+        llmDiag && typeof llmDiag.total_attempts === "number" && llmDiag.total_attempts > 0
+          ? `Node ${rec.attempts ?? 0}/${rec.retries ?? 0} · LLM ${llmDiag.total_attempts}/${llmDiag.retry_count ?? 0}`
+          : `Node ${rec.attempts ?? 0}/${rec.retries ?? 0}`;
       tr.append(
         el("td", "", formatLabel(rec.agent || "—")),
-        el("td", "", rec.phase ? `Phase ${rec.phase}` : "—"),
+        el("td", "", rec.phase ? formatLabel(rec.phase) : "—"),
         el("td", "", statusDisplayLabel(rec.status)),
         el("td", "", statusDisplayLabel(rec.availability)),
-        el("td", "", `${rec.attempts ?? 1} / ${rec.retries ?? 0}`),
+        el("td", "", attemptsLabel),
         el("td", "", typeof rec.timing_ms === "number" ? `${Math.round(rec.timing_ms)} ms` : "—"),
         el("td", "", notes.length > 0 ? notes.join("; ") : "None"),
       );
@@ -654,6 +754,80 @@ function renderDiagnosticsSection(diagnostics) {
     wrap.append(table);
     tSub.append(wrap);
     card.append(tSub);
+  }
+
+  // Agent 02 Market Evidence & Tier Eligibility Diagnostics (Interactive Badges)
+  const marketCandidates = Array.isArray(diag.market_evidence_exclusions)
+    ? diag.market_evidence_exclusions
+    : [];
+  if (marketCandidates.length > 0) {
+    const mSub = el("div", "tp-subsection");
+    mSub.append(
+      el(
+        "h4",
+        "tp-subsection-title",
+        `Agent 02 Market Evidence Diagnostics (${marketCandidates.length}) — Click Any Badge to Inspect`,
+      ),
+    );
+    const mGrid = el("div", "tp-grid-two");
+    for (const cand of marketCandidates) {
+      const mCard = el("article", "tp-subcard");
+      const top = el("div", "tp-badge-row");
+      const clsKey = cand.evidence_classification || cand.explanation?.classification || "UNVERIFIED";
+      top.append(
+        createInteractiveClassificationBadge(clsKey, cand.explanation || null, {
+          onJumpToEvidence,
+        }),
+      );
+      const te = cand.tier_eligibility || cand.explanation?.tier_eligibility || null;
+      if (te) {
+        const eligibleTiers = [
+          te.tam_eligible ? "TAM" : null,
+          te.sam_eligible ? "SAM" : null,
+          te.som_eligible ? "SOM" : null,
+        ].filter(Boolean);
+        top.append(
+          createBadge(
+            eligibleTiers.length > 0
+              ? `Eligible: ${eligibleTiers.join(" / ")}`
+              : "Not Tier-Eligible",
+            eligibleTiers.length > 0 ? "ok" : "warn",
+          ),
+        );
+        if (te.actually_used && Array.isArray(te.used_in_tiers) && te.used_in_tiers.length > 0) {
+          top.append(createBadge(`Used: ${te.used_in_tiers.join(", ")}`, "user"));
+        }
+      } else {
+        top.append(
+          createBadge(
+            cand.eligible_for_tam_sam_som ? "Sizing Eligible" : "Excluded from Sizing",
+            cand.eligible_for_tam_sam_som ? "ok" : "warn",
+          ),
+        );
+      }
+      mCard.append(top);
+
+      const valLabel = `${cand.currency ? `${cand.currency} ` : ""}${cand.original_value ?? "—"} ${cand.original_unit || ""}`.trim();
+      mCard.append(el("h4", "", valLabel));
+      if (cand.supporting_excerpt) {
+        mCard.append(el("p", "swot-finding-detail", cand.supporting_excerpt));
+      }
+      appendField(mCard, "Geography", cand.geography || "Unspecified");
+      appendField(mCard, "Period", cand.time_period);
+      appendField(mCard, "Market Definition", cand.market_definition);
+      if (cand.exclusion_reason) {
+        appendField(mCard, "Exclusion / Note", cand.exclusion_reason);
+      }
+      if (cand.source_url) {
+        mCard.append(createExternalLink(cand.source_url, cand.source_title || cand.source_url, "source-url"));
+      }
+      if (cand.source_id) {
+        appendEvidenceRefs(mCard, [cand.source_id], { onJump: onJumpToEvidence });
+      }
+      mGrid.append(mCard);
+    }
+    mSub.append(mGrid);
+    card.append(mSub);
   }
 
   if (Array.isArray(diag.provider_and_execution_limitations) && diag.provider_and_execution_limitations.length > 0) {
@@ -788,8 +962,13 @@ export function renderFinalEvaluationReport(
   const mvpCard = renderMvpSection(response.mvp_recommendation, { onJumpToEvidence: jumpToEvidence });
   const gtmCard = renderGtmSection(response.gtm_strategy, { onJumpToEvidence: jumpToEvidence });
   const consistencyCard = renderCrossAgentConsistencySection(response.cross_agent_consistency, { onJumpToEvidence: jumpToEvidence });
-  const evidenceCard = renderEvidenceConfidenceSection(response.evidence_and_confidence);
-  const diagnosticsCard = renderDiagnosticsSection(response.execution_and_limitations);
+  const evidenceCard = renderEvidenceConfidenceSection(response.evidence_and_confidence, {
+    marketAssessment: response.market_assessment,
+    onJumpToEvidence: jumpToEvidence,
+  });
+  const diagnosticsCard = renderDiagnosticsSection(response.execution_and_limitations, {
+    onJumpToEvidence: jumpToEvidence,
+  });
 
   const orderedPairs = [
     ["overview", overviewCard],

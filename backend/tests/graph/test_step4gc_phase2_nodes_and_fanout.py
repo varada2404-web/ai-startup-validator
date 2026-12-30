@@ -73,8 +73,15 @@ from app.graph.routing import (
     NODE_SWOT,
 )
 from app.graph.state import OrchestrationGraphState, StrategicStatus, create_initial_state
-from app.providers.llm_budget import LLMConcurrencyBudget
-from app.providers.llm_router import LLMFallbackService
+from app.providers.gemini import GeminiUnavailableError
+from app.providers.llm_budget import (
+    LLMConcurrencyBudget,
+    current_llm_deadline,
+    remaining_llm_budget,
+    reset_current_llm_deadline,
+    set_current_llm_deadline,
+)
+from app.providers.llm_router import LLMAllProvidersFailedError, LLMFallbackService
 
 
 def _submission(run_id: str = "run-4gc-001") -> StartupSubmission:
@@ -248,6 +255,34 @@ class _FakeStrategicAgent:
         return self._response
 
 
+class _SequencedStrategicAgent:
+    def __init__(
+        self,
+        outcomes: list[Any],
+        *,
+        started: asyncio.Event | None = None,
+        barrier: asyncio.Barrier | None = None,
+    ) -> None:
+        self.outcomes = list(outcomes)
+        self.started = started
+        self.barrier = barrier
+        self.calls = 0
+
+    async def arun(self, _research_input: Phase2ResearchInput) -> Any:
+        self.calls += 1
+        if self.started is not None:
+            self.started.set()
+        if self.barrier is not None and self.calls == 1:
+            await self.barrier.wait()
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        if isinstance(outcome, asyncio.Event):
+            await outcome.wait()
+            return None
+        return outcome
+
+
 class _CountingSyncLLM:
     """Thread-safe stub implementing StructuredLLMProvider for shared-budget tests."""
 
@@ -279,6 +314,28 @@ class _CountingSyncLLM:
         try:
             if self._hold_seconds > 0:
                 time.sleep(self._hold_seconds)
+            return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        del prompt, system_instruction, response_schema, temperature
+        with self._lock:
+            self.calls += 1
+            self.active += 1
+            if self.active > self.peak_active:
+                self.peak_active = self.active
+        try:
+            if self._hold_seconds > 0:
+                await asyncio.sleep(self._hold_seconds)
             return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
         finally:
             with self._lock:
@@ -570,11 +627,376 @@ class TestIndividualStrategicNodes:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert current_llm_deadline() is None
 
 
 # ---------------------------------------------------------------------------
 # 3. Parallel Concurrency, Shared Budget, Isolation & DEMO Mode Tests
 # ---------------------------------------------------------------------------
+
+
+class TestPhase2GraphRetries:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix,node_name,agent_name,factory,resp_cls", _NODE_SPECS)
+    async def test_retryable_failure_then_success_records_attempts_and_retries(
+        self, prefix, node_name, agent_name, factory, resp_cls
+    ):
+        del agent_name, resp_cls
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            retry_initial_backoff_seconds=0.0,
+            retry_max_backoff_seconds=0.0,
+            **{f"{prefix}_max_retries": 1},
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        response = _make_response(prefix, "succeeded")
+        agent = _SequencedStrategicAgent([GeminiUnavailableError("temporary"), response])
+
+        update = await factory(agent, policy=policy, clock=lambda: 100.0)(state)
+
+        assert agent.calls == 2
+        assert update[f"{prefix}_status"] == AgentStatus.SUCCEEDED
+        assert update[f"{prefix}_output"] is response
+        assert update["node_attempts"][node_name] == 2
+        retry = update["node_retries"][node_name]
+        assert retry["attempts"] == 2
+        assert retry["retries"] == 1
+        assert retry["retry_reasons"] == ["provider_unavailable:backoff"]
+        assert retry["backoff_durations_seconds"] == [0.0]
+        assert retry["retry_stop_reason"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix,node_name,agent_name,factory,resp_cls", _NODE_SPECS)
+    async def test_exhausted_and_nonretryable_failures_preserve_classification(
+        self, prefix, node_name, agent_name, factory, resp_cls
+    ):
+        del resp_cls
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            retry_initial_backoff_seconds=0.0,
+            retry_max_backoff_seconds=0.0,
+            **{f"{prefix}_max_retries": 2},
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+
+        exhausted = _SequencedStrategicAgent(
+            [
+                GeminiUnavailableError("one"),
+                GeminiUnavailableError("two"),
+                GeminiUnavailableError("three"),
+            ]
+        )
+        failed = await factory(exhausted, policy=policy, clock=lambda: 100.0)(state)
+        assert exhausted.calls == 3
+        assert failed[f"{prefix}_status"] == AgentStatus.FAILED
+        assert failed[f"{prefix}_errors"][0].code == "agent_execution_failed"
+        assert failed["node_attempts"][node_name] == 3
+        assert failed["node_retries"][node_name]["retries"] == 2
+        assert failed["node_retries"][node_name]["retry_stop_reason"] == "max_retries_exhausted"
+
+        nonretryable = _SequencedStrategicAgent([RuntimeError("invalid credentials")])
+        no_retry = await factory(nonretryable, policy=policy, clock=lambda: 100.0)(state)
+        assert nonretryable.calls == 1
+        assert no_retry["node_attempts"][node_name] == 1
+        assert no_retry["node_retries"][node_name]["retries"] == 0
+        assert no_retry["node_retries"][node_name]["retry_stop_reason"] == "non_retryable_unknown"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix,node_name,agent_name,factory,resp_cls", _NODE_SPECS)
+    async def test_cancellation_does_not_retry(
+        self, prefix, node_name, agent_name, factory, resp_cls
+    ):
+        del agent_name, resp_cls
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            **{f"{prefix}_max_retries": 2},
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        agent = _SequencedStrategicAgent([entered, _make_response(prefix, "succeeded")])
+
+        async def _wait_then_return(_research_input):
+            agent.calls += 1
+            entered.set()
+            await release.wait()
+            return _make_response(prefix, "succeeded")
+
+        agent.arun = _wait_then_return
+        task = asyncio.create_task(factory(agent, policy=policy, clock=lambda: 100.0)(state))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert agent.calls == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix,node_name,agent_name,factory,resp_cls", _NODE_SPECS)
+    async def test_deadline_during_backoff_and_insufficient_budget_stop_retry(
+        self, prefix, node_name, agent_name, factory, resp_cls
+    ):
+        del agent_name, resp_cls
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            retry_initial_backoff_seconds=0.1,
+            retry_max_backoff_seconds=0.1,
+            **{f"{prefix}_max_retries": 1},
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        now = {"value": 100.0}
+
+        async def _expire_during_backoff(_delay: float) -> None:
+            now["value"] = 111.0
+
+        agent = _SequencedStrategicAgent(
+            [GeminiUnavailableError("temporary"), _make_response(prefix, "succeeded")]
+        )
+        update = await factory(
+            agent,
+            policy=policy,
+            clock=lambda: now["value"],
+            sleep=_expire_during_backoff,
+        )(state)
+        assert agent.calls == 1
+        assert update[f"{prefix}_errors"][0].code == "timeout"
+        assert (
+            update["node_retries"][node_name]["retry_stop_reason"]
+            == "deadline_exhausted_during_backoff"
+        )
+        assert update["budget_exhausted_nodes"] == [node_name]
+
+        now["value"] = 100.0
+
+        class _ConsumeBudgetAgent(_SequencedStrategicAgent):
+            async def arun(self, research_input):
+                now["value"] = 109.95
+                return await super().arun(research_input)
+
+        low_budget = _ConsumeBudgetAgent([GeminiUnavailableError("temporary")])
+        limited = await factory(low_budget, policy=policy, clock=lambda: now["value"])(state)
+        assert low_budget.calls == 1
+        assert limited[f"{prefix}_errors"][0].code == "timeout"
+        assert (
+            limited["node_retries"][node_name]["retry_stop_reason"]
+            == "insufficient_budget_for_backoff"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prefix,node_name,agent_name,factory,resp_cls", _NODE_SPECS)
+    async def test_provider_fallback_history_prevents_duplicate_graph_retry(
+        self, prefix, node_name, agent_name, factory, resp_cls
+    ):
+        del agent_name, resp_cls
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            **{f"{prefix}_max_retries": 2},
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        both_providers_failed = LLMAllProvidersFailedError(
+            "primary and fallback failed",
+            attempts=[
+                {"provider": "gemini", "error_type": "timeout"},
+                {"provider": "groq", "error_type": "timeout"},
+            ],
+        )
+        agent = _SequencedStrategicAgent([both_providers_failed])
+        update = await factory(agent, policy=policy, clock=lambda: 100.0)(state)
+        assert agent.calls == 1
+        assert update["node_retries"][node_name]["retry_stop_reason"] == "provider_already_retried"
+        assert update["node_retries"][node_name]["retries"] == 0
+
+    @pytest.mark.asyncio
+    async def test_three_strategic_retries_remain_parallel_in_compiled_graph(self):
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=10.0,
+            min_node_budget_seconds=0.01,
+            retry_initial_backoff_seconds=0.0,
+            retry_max_backoff_seconds=0.0,
+            swot_max_retries=1,
+            mvp_max_retries=1,
+            gtm_max_retries=1,
+        )
+        state = _phase1_completed_state(usable=True, now=100.0, policy=policy)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        barrier = asyncio.Barrier(3)
+        swot = _SequencedStrategicAgent(
+            [GeminiUnavailableError("temporary"), _make_response("swot", "succeeded")],
+            barrier=barrier,
+        )
+        mvp = _SequencedStrategicAgent(
+            [GeminiUnavailableError("temporary"), _make_response("mvp", "succeeded")],
+            barrier=barrier,
+        )
+        gtm = _SequencedStrategicAgent(
+            [GeminiUnavailableError("temporary"), _make_response("gtm", "succeeded")],
+            barrier=barrier,
+        )
+        graph: StateGraph[OrchestrationGraphState] = StateGraph(OrchestrationGraphState)
+        graph.add_node(NODE_SWOT, make_swot_node(swot, policy=policy, clock=lambda: 100.0))
+        graph.add_node(NODE_MVP, make_mvp_node(mvp, policy=policy, clock=lambda: 100.0))
+        graph.add_node(NODE_GTM, make_gtm_node(gtm, policy=policy, clock=lambda: 100.0))
+        graph.add_node(NODE_STRATEGIC_JOIN, make_strategic_join_node(clock=lambda: 100.0))
+        graph.add_edge(START, NODE_SWOT)
+        graph.add_edge(START, NODE_MVP)
+        graph.add_edge(START, NODE_GTM)
+        graph.add_edge([NODE_SWOT, NODE_MVP, NODE_GTM], NODE_STRATEGIC_JOIN)
+        graph.add_edge(NODE_STRATEGIC_JOIN, END)
+
+        final = await graph.compile().ainvoke(state)
+
+        assert (swot.calls, mvp.calls, gtm.calls) == (2, 2, 2)
+        assert final["strategic_status"] == StrategicStatus.SUCCEEDED
+        assert final["node_attempts"] == {NODE_SWOT: 2, NODE_MVP: 2, NODE_GTM: 2}
+        retry_counts = {
+            node: final["node_retries"][node]["retries"]
+            for node in (NODE_SWOT, NODE_MVP, NODE_GTM)
+        }
+        assert retry_counts == {NODE_SWOT: 1, NODE_MVP: 1, NODE_GTM: 1}
+
+
+class TestPhase2LLMDeadlinePropagation:
+    @pytest.mark.asyncio
+    async def test_all_three_strategic_nodes_receive_the_same_absolute_deadline(self):
+        observed: dict[str, float | None] = {}
+
+        class _ObservingAgent(_FakeStrategicAgent):
+            def __init__(self, name: str) -> None:
+                super().__init__(response=_make_response(name, "succeeded"))
+                self.name = name
+
+            async def arun(self, research_input: Phase2ResearchInput) -> Any:
+                observed[self.name] = current_llm_deadline()
+                return await super().arun(research_input)
+
+        state = _phase1_completed_state(usable=True)
+        graph: StateGraph[OrchestrationGraphState] = StateGraph(OrchestrationGraphState)
+        graph.add_node(NODE_STRATEGIC_FANOUT, make_strategic_fanout_node())
+        graph.add_node(NODE_SWOT, make_swot_node(_ObservingAgent("swot")))
+        graph.add_node(NODE_MVP, make_mvp_node(_ObservingAgent("mvp")))
+        graph.add_node(NODE_GTM, make_gtm_node(_ObservingAgent("gtm")))
+        graph.add_node(NODE_STRATEGIC_JOIN, make_strategic_join_node())
+        graph.add_edge(START, NODE_STRATEGIC_FANOUT)
+        graph.add_edge(NODE_STRATEGIC_FANOUT, NODE_SWOT)
+        graph.add_edge(NODE_STRATEGIC_FANOUT, NODE_MVP)
+        graph.add_edge(NODE_STRATEGIC_FANOUT, NODE_GTM)
+        graph.add_edge([NODE_SWOT, NODE_MVP, NODE_GTM], NODE_STRATEGIC_JOIN)
+        graph.add_edge(NODE_STRATEGIC_JOIN, END)
+
+        parent_deadline = asyncio.get_running_loop().time() + 120.0
+        token = set_current_llm_deadline(parent_deadline)
+        try:
+            final = await graph.compile().ainvoke(state)
+            assert observed == {
+                "swot": parent_deadline,
+                "mvp": parent_deadline,
+                "gtm": parent_deadline,
+            }
+            assert final["strategic_status"] == StrategicStatus.SUCCEEDED
+            assert current_llm_deadline() == parent_deadline
+        finally:
+            reset_current_llm_deadline(token)
+        assert current_llm_deadline() is None
+
+    @pytest.mark.asyncio
+    async def test_time_consumed_by_one_strategic_call_reduces_next_call_budget(
+        self, monkeypatch
+    ):
+        now = 100.0
+        monkeypatch.setattr("app.providers.llm_budget._monotonic_now", lambda: now)
+        state = _phase1_completed_state(usable=True, now=now)
+        state["phase2_research_input"] = build_phase2_research_input(
+            submission=state["submission"],
+            aggregated_research=state["aggregated_research"],
+            shared_context=state["shared_context"],
+        )
+        remaining_seen: list[float | None] = []
+
+        class _ConsumesTimeAgent(_FakeStrategicAgent):
+            async def arun(self, research_input: Phase2ResearchInput) -> Any:
+                nonlocal now
+                remaining_seen.append(remaining_llm_budget())
+                result = await super().arun(research_input)
+                now += 10.0
+                return result
+
+        await make_swot_node(
+            _ConsumesTimeAgent(response=_make_response("swot", "succeeded")),
+            clock=lambda: now,
+        )(state)
+        await make_mvp_node(
+            _ConsumesTimeAgent(response=_make_response("mvp", "succeeded")),
+            clock=lambda: now,
+        )(state)
+        await make_gtm_node(
+            _ConsumesTimeAgent(response=_make_response("gtm", "succeeded")),
+            clock=lambda: now,
+        )(state)
+
+        assert remaining_seen == [300.0, 290.0, 280.0]
+        assert current_llm_deadline() is None
+
+    @pytest.mark.asyncio
+    async def test_parent_deadline_is_restored_after_node_success_and_failure(self):
+        loop = asyncio.get_running_loop()
+        parent_deadline = loop.time() + 120.0
+        token = set_current_llm_deadline(parent_deadline)
+        try:
+            state = _phase1_completed_state(usable=True)
+            state["phase2_research_input"] = build_phase2_research_input(
+                submission=state["submission"],
+                aggregated_research=state["aggregated_research"],
+                shared_context=state["shared_context"],
+            )
+            observed: list[float | None] = []
+
+            class _ObserveAgent(_FakeStrategicAgent):
+                async def arun(self, research_input: Phase2ResearchInput) -> Any:
+                    observed.append(current_llm_deadline())
+                    return await super().arun(research_input)
+
+            await make_swot_node(
+                _ObserveAgent(response=_make_response("swot", "succeeded"))
+            )(state)
+            await make_swot_node(_FakeStrategicAgent(error=RuntimeError("offline")))(state)
+            assert observed == [parent_deadline]
+            assert current_llm_deadline() == parent_deadline
+        finally:
+            reset_current_llm_deadline(token)
+        assert current_llm_deadline() is None
 
 
 class TestPhase2ParallelExecutionAndBudgetSharing:

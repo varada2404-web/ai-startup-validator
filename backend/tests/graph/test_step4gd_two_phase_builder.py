@@ -23,9 +23,16 @@ from app.agents.competitor_analysis.schemas import (
 )
 from app.agents.gtm_strategy.schemas import GTMExecutionMetadata, GTMStrategyResponse
 from app.agents.market_analysis.schemas import (
+    ConfidenceLevel,
+    CustomerAnalysis,
+    MarketAnalysisExecutionMetadata,
     MarketAnalysisResponse,
     MarketAnalysisStatus,
+    MarketGrowth,
     MarketOverview,
+    MarketSizeBreakdown,
+    MarketSizeEstimate,
+    MarketSizingMethod,
 )
 from app.agents.mvp_recommendation.schemas import (
     MVPExecutionMetadata,
@@ -113,7 +120,15 @@ def _agent1_output(
 def _agent2_output(
     status_value: MarketAnalysisStatus = MarketAnalysisStatus.COMPLETED,
 ) -> MarketAnalysisResponse:
-    return MarketAnalysisResponse.model_construct(
+    def unavailable(label: str) -> MarketSizeEstimate:
+        return MarketSizeEstimate(
+            value=None,
+            method=MarketSizingMethod.UNAVAILABLE,
+            geography="India",
+            unavailable_reason=f"{label} is not required by this graph fixture.",
+        )
+
+    return MarketAnalysisResponse(
         status=status_value,
         market_overview=MarketOverview(
             industry="Retail technology",
@@ -122,7 +137,25 @@ def _agent2_output(
             target_geography=["India"],
             target_customer_segments=["Independent retail shop owners"],
         ),
+        market_size=MarketSizeBreakdown(
+            currency="USD",
+            tam=unavailable("TAM"),
+            sam=unavailable("SAM"),
+            som=unavailable("SOM"),
+        ),
+        market_growth=MarketGrowth(),
+        customer_analysis=CustomerAnalysis(),
         evidence=[],
+        overall_confidence=ConfidenceLevel.LOW,
+        execution_metadata=MarketAnalysisExecutionMetadata(
+            queries_planned=0,
+            queries_executed=0,
+            successful_queries=0,
+            failed_queries=0,
+            raw_results_count=0,
+            deduplicated_results_count=0,
+            evidence_items_count=0,
+        ),
     )
 
 
@@ -345,6 +378,27 @@ class _CountingSyncLLM:
         try:
             if self._hold_seconds > 0:
                 time.sleep(self._hold_seconds)
+            return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        del prompt, system_instruction, response_schema, temperature
+        with self._lock:
+            self.calls += 1
+            self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+        try:
+            if self._hold_seconds > 0:
+                await asyncio.sleep(self._hold_seconds)
             return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
         finally:
             with self._lock:

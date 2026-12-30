@@ -17,11 +17,13 @@ Covers:
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -82,7 +84,7 @@ from app.graph.grounding import build_phase2_research_input, validate_raw_strate
 from app.graph.phase2_contracts import GTMStrategyOutput, Phase2ResearchInput
 from app.providers.gemini import GeminiTimeoutError, GeminiUnavailableError
 from app.providers.groq import GroqTimeoutError, GroqUnavailableError
-from app.providers.llm_router import LLMFallbackService
+from app.providers.llm_router import LLMFallbackService, LLMInvalidOutputError
 from app.schemas.agent1 import (
     Agent1ExecutionMetadata,
     Agent1OverallStatus,
@@ -1237,6 +1239,55 @@ class TestGTMStrategyAgentExecution:
         assert (await agent.arun(research_input)).model_dump(mode="json") == agent.run(
             research_input
         ).model_dump(mode="json")
+
+    @pytest.mark.asyncio
+    async def test_live_arun_uses_native_async_router(self):
+        research_input = _full_research_input(include_pricing_fact=True)
+        service = MagicMock()
+        service.agenerate_structured = AsyncMock(return_value=SimpleNamespace(
+            data=GTMStrategyLLMOutput.model_validate(_valid_llm_payload(research_input)),
+            metadata=SimpleNamespace(provider="groq", model="llama-3.3-70b",
+                fallback_used=True, attempted_providers=["gemini", "groq"],
+                fallback_reason="invalid_output"),
+        ))
+        service.generate_structured.side_effect = AssertionError("sync router was called")
+        response = await GTMStrategyAgent(mode="live", llm_service=service).arun(research_input)
+        assert response.execution_status == "succeeded"
+        assert response.execution_metadata.provider == "groq"
+        assert response.execution_metadata.fallback_used is True
+        assert response.execution_metadata.fallback_reason == "invalid_output"
+        service.agenerate_structured.assert_awaited_once()
+        kwargs = service.agenerate_structured.await_args.kwargs
+        assert kwargs["response_schema"] is GTMStrategyLLMOutput
+        assert kwargs["prompt"] and kwargs["system_instruction"]
+        service.generate_structured.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_live_arun_propagates_cancellation(self):
+        service = MagicMock()
+        service.agenerate_structured = AsyncMock(side_effect=asyncio.CancelledError)
+        agent = GTMStrategyAgent(mode="live", llm_service=service)
+        with pytest.raises(asyncio.CancelledError):
+            await agent.arun(_full_research_input(include_pricing_fact=True))
+        service.generate_structured.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "expected_code"),
+        [
+            (GeminiUnavailableError("offline"), "llm_provider_failed"),
+            (LLMInvalidOutputError("invalid JSON"), "invalid_llm_output"),
+        ],
+    )
+    async def test_live_arun_preserves_router_failure_classification(self, error, expected_code):
+        service = MagicMock()
+        service.agenerate_structured = AsyncMock(side_effect=error)
+        response = await GTMStrategyAgent(mode="live", llm_service=service).arun(
+            _full_research_input(include_pricing_fact=True)
+        )
+        assert response.execution_status == "failed"
+        assert response.execution_metadata.error_code == expected_code
+        service.generate_structured.assert_not_called()
 
     def test_live_mode_gemini_success_syncs_base_fields_and_orders_deterministically(self):
         research_input = _full_research_input(include_pricing_fact=True)

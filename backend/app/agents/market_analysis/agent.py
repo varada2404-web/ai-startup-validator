@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from app.agents.market_analysis.runner import MarketAnalysisRunner
@@ -27,10 +28,22 @@ class MarketAnalysisAgent:
             tavily_provider=tavily_provider,
         )
 
-    def run(self, request: MarketAnalysisRequest | dict[str, Any]) -> MarketAnalysisResponse:
+    def run(
+        self,
+        request: MarketAnalysisRequest | dict[str, Any],
+        *,
+        stop_event: threading.Event | None = None,
+    ) -> MarketAnalysisResponse:
         """Execute independent market research and deterministic TAM/SAM/SOM analysis."""
+        if stop_event is not None:
+            return self._runner.run(request, stop_event=stop_event)
         return self._runner.run(request)
 
-    def analyze(self, request: MarketAnalysisRequest | dict[str, Any]) -> MarketAnalysisResponse:
+    def analyze(
+        self,
+        request: MarketAnalysisRequest | dict[str, Any],
+        *,
+        stop_event: threading.Event | None = None,
+    ) -> MarketAnalysisResponse:
         """Alias for run() to provide a clear semantic entry point for orchestrators."""
-        return self.run(request)
+        return self.run(request, stop_event=stop_event)

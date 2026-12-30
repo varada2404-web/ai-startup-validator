@@ -17,6 +17,7 @@ returns a validated, deterministically ordered `GTMStrategyResponse`:
 
 from __future__ import annotations
 
+import asyncio
 import heapq
 import logging
 import re
@@ -78,7 +79,6 @@ from app.graph.phase2_digest import (
 )
 from app.providers.gemini import GeminiProviderError, GeminiTimeoutError
 from app.providers.groq import GroqProviderError, GroqTimeoutError
-from app.providers.llm_budget import run_in_cancellable_thread
 from app.providers.llm_router import (
     LLMAllProvidersFailedError,
     LLMExecutionMetadata,
@@ -86,6 +86,16 @@ from app.providers.llm_router import (
     LLMInvalidOutputError,
     LLMOutputValidationError,
     LLMRouterError,
+    StructuredOutputDiagnostics,
+    build_structured_output_diagnostics,
+)
+from app.schemas.diagnostics import AgentResearchDiagnostics
+from app.services.shared_research import (
+    SharedResearchRequest,
+    SharedResearchService,
+    SupplementalResearchRecord,
+    augment_phase2_research_input,
+    build_gtm_research_gaps,
 )
 
 logger = logging.getLogger(__name__)
@@ -776,10 +786,32 @@ def _ground_and_assemble_response(
     fallback_used: bool = False,
     attempted_providers: Sequence[str] = (),
     fallback_reason: str | None = None,
+    provider_attempt_details: Sequence[dict[str, Any]] = (),
+    structured_output_diagnostics: StructuredOutputDiagnostics | None = None,
 ) -> GTMStrategyResponse:
     """Validate every GTM section, enforce cross-references, order deterministically, revalidate."""
     rejected: list[GTMRejectedItemRecord] = []
     item_issues: list[GroundingValidationIssue] = []
+
+    if (
+        structured_output_diagnostics is not None
+        and structured_output_diagnostics.partial_recovery_status == "recovered"
+    ):
+        for omitted in structured_output_diagnostics.omitted_elements:
+            rejected.append(
+                GTMRejectedItemRecord(
+                    item_id=(
+                        f"{omitted.section}[{omitted.index}]"
+                        if omitted.index is not None
+                        else omitted.section
+                    ),
+                    section=omitted.section,
+                    title_or_statement=omitted.reason[:300],
+                    epistemic_type=None,
+                    reason_codes=(omitted.error_category,),
+                    messages=(omitted.reason,),
+                )
+            )
 
     raw_geo = (research_input.target_geography or "").strip()
 
@@ -1495,6 +1527,8 @@ def _ground_and_assemble_response(
                 fallback_used=fallback_used,
                 attempted_providers=list(attempted_providers),
                 fallback_reason=fallback_reason,
+                provider_attempt_details=list(provider_attempt_details),
+                structured_output_diagnostics=structured_output_diagnostics,
                 grounding_passed=False,
                 grounding_error_count=sum(
                     1 for i in item_issues if _issue_rejects_item(i)
@@ -1604,6 +1638,8 @@ def _ground_and_assemble_response(
             fallback_used=fallback_used,
             attempted_providers=list(attempted_providers),
             fallback_reason=fallback_reason,
+            provider_attempt_details=list(provider_attempt_details),
+            structured_output_diagnostics=structured_output_diagnostics,
             rejected_items_count=len(rejected),
             rejected_items=rejected,
             digest_truncation_notes=list(digest_truncation_notes),
@@ -2144,6 +2180,8 @@ def _failure_response(
     research_input: Phase2ResearchInput | None = None,
     attempted_providers: Sequence[str] = (),
     fallback_reason: str | None = None,
+    provider_attempt_details: Sequence[dict[str, Any]] = (),
+    structured_output_diagnostics: StructuredOutputDiagnostics | None = None,
 ) -> GTMStrategyResponse:
     limitations: list[str] = [error_message]
     missing_info: list[str] = []
@@ -2186,6 +2224,8 @@ def _failure_response(
             fallback_used=len(attempted_providers) > 1,
             attempted_providers=list(attempted_providers),
             fallback_reason=fallback_reason,
+            provider_attempt_details=list(provider_attempt_details),
+            structured_output_diagnostics=structured_output_diagnostics,
             grounding_passed=False,
             error_code=error_code,
             error_message=error_message,
@@ -2215,9 +2255,15 @@ def _classify_llm_exception(
                 attempted,
                 fallback_reason,
             )
+        summary_parts = [
+            f"{a.get('provider', 'unknown')}: {a.get('error_type', 'provider_error')}"
+            for a in exc.attempts
+            if isinstance(a, dict)
+        ]
+        detail_suffix = f" ({', '.join(summary_parts)})" if summary_parts else ""
         return (
             "llm_provider_failed",
-            "All configured LLM providers failed during GTM Strategy analysis.",
+            f"All configured LLM providers failed during GTM Strategy analysis{detail_suffix}.",
             attempted,
             fallback_reason,
         )
@@ -2285,6 +2331,7 @@ class GTMStrategyAgent:
         *,
         mode: GTMExecutionMode = "demo",
         llm_service: LLMFallbackService | None = None,
+        research_service: SharedResearchService | None = None,
         prompt_path: Path | None = None,
         temperature: float = 0.2,
     ) -> None:
@@ -2292,6 +2339,7 @@ class GTMStrategyAgent:
             raise ValueError(f"Unsupported GTMStrategyAgent mode: {mode!r}.")
         self._mode: GTMExecutionMode = mode
         self._llm_service = llm_service
+        self._research_service = research_service
         self._prompt_path = prompt_path
         self._temperature = temperature
 
@@ -2299,10 +2347,143 @@ class GTMStrategyAgent:
     def mode(self) -> GTMExecutionMode:
         return self._mode
 
+    def _build_research_request(
+        self, research_input: Phase2ResearchInput
+    ) -> SharedResearchRequest:
+        return SharedResearchRequest(
+            agent_id="gtm_strategy",
+            idea=research_input.normalized_idea,
+            target_geography=research_input.target_geography,
+            target_customer=research_input.target_customer,
+            research_objective=(
+                "Investigate customer acquisition and distribution channels, pricing "
+                "benchmarks, buying behaviour, partnerships, and market-entry constraints."
+            ),
+            existing_sources=list(research_input.aggregated_research.canonical_sources),
+            existing_claims=list(research_input.aggregated_research.claims),
+            identified_gaps=build_gtm_research_gaps(
+                idea=research_input.normalized_idea,
+                target_geography=research_input.target_geography,
+                target_customer=research_input.target_customer,
+            ),
+            max_queries=3,
+            max_results_per_query=3,
+            max_rounds=2,
+            allow_demo_urls=self._mode == "demo",
+        )
+
+    def _run_supplemental_research(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[
+        Phase2ResearchInput,
+        AgentResearchDiagnostics | None,
+        SupplementalResearchRecord | None,
+    ]:
+        if self._research_service is None:
+            return research_input, None, None
+        objective = (
+            "Investigate customer acquisition and distribution channels, pricing "
+            "benchmarks, buying behaviour, partnerships, and market-entry constraints."
+        )
+        try:
+            req = self._build_research_request(research_input)
+            objective = req.research_objective
+            result = self._research_service.research(req)
+            effective = augment_phase2_research_input(research_input, result)
+            return (
+                effective,
+                result.diagnostics,
+                result.to_supplemental_record(req.research_objective),
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "GTMStrategyAgent supplemental research failed; continuing with Phase 1 evidence."
+            )
+            return (
+                research_input,
+                AgentResearchDiagnostics(
+                    agent="gtm_strategy",
+                    research_enabled=True,
+                    research_availability="available",
+                    research_requested=True,
+                    research_objective=objective,
+                    research_status="failed",
+                    provider_errors=["research_execution_failed"],
+                    stop_reason="unexpected_research_error",
+                ),
+                None,
+            )
+
+    async def _arun_supplemental_research(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[
+        Phase2ResearchInput,
+        AgentResearchDiagnostics | None,
+        SupplementalResearchRecord | None,
+    ]:
+        if self._research_service is None:
+            return research_input, None, None
+        objective = (
+            "Investigate customer acquisition and distribution channels, pricing "
+            "benchmarks, buying behaviour, partnerships, and market-entry constraints."
+        )
+        try:
+            req = self._build_research_request(research_input)
+            objective = req.research_objective
+            result = await self._research_service.aresearch(req)
+            effective = augment_phase2_research_input(research_input, result)
+            return (
+                effective,
+                result.diagnostics,
+                result.to_supplemental_record(req.research_objective),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "GTMStrategyAgent async supplemental research failed; continuing with Phase 1 evidence."
+            )
+            return (
+                research_input,
+                AgentResearchDiagnostics(
+                    agent="gtm_strategy",
+                    research_enabled=True,
+                    research_availability="available",
+                    research_requested=True,
+                    research_objective=objective,
+                    research_status="failed",
+                    provider_errors=["research_execution_failed"],
+                    stop_reason="unexpected_research_error",
+                ),
+                None,
+            )
+
+    @staticmethod
+    def _attach_research_metadata(
+        response: GTMStrategyResponse,
+        research_diag: AgentResearchDiagnostics | None,
+        supplemental: SupplementalResearchRecord | None,
+    ) -> GTMStrategyResponse:
+        if research_diag is not None:
+            response.execution_metadata.research_diagnostics = research_diag
+        if supplemental is not None:
+            response.execution_metadata.supplemental_research = supplemental
+        return response
+
     def _get_llm_service(self) -> LLMFallbackService:
         if self._llm_service is None:
             self._llm_service = LLMFallbackService()
         return self._llm_service
+
+    def _build_llm_request(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[str, str, list[str]]:
+        digest = build_gtm_research_digest(research_input)
+        return (
+            _format_user_prompt(digest),
+            load_gtm_system_prompt(self._prompt_path),
+            list(digest.get("digest_truncation_notes", [])),
+        )
 
     def run(
         self,
@@ -2318,47 +2499,68 @@ class GTMStrategyAgent:
                 ),
             )
 
-        if not research_input.readiness.can_run_strategic_analysis:
-            return _insufficient_evidence_response(
-                research_input,
-                mode=self._mode,
+        effective_input, research_diag, supplemental = self._run_supplemental_research(
+            research_input
+        )
+
+        if not effective_input.readiness.can_run_strategic_analysis:
+            return self._attach_research_metadata(
+                _insufficient_evidence_response(
+                    effective_input,
+                    mode=self._mode,
+                ),
+                research_diag,
+                supplemental,
             )
 
         try:
             if self._mode == "demo":
-                proposal = _generate_demo_proposal(research_input)
-                return _ground_and_assemble_response(
-                    proposal,
-                    research_input=research_input,
-                    mode="demo",
-                    provider="demo",
-                    model="deterministic-gtm-v1",
-                    attempted_providers=["demo"],
+                proposal = _generate_demo_proposal(effective_input)
+                return self._attach_research_metadata(
+                    _ground_and_assemble_response(
+                        proposal,
+                        research_input=effective_input,
+                        mode="demo",
+                        provider="demo",
+                        model="deterministic-gtm-v1",
+                        attempted_providers=["demo"],
+                    ),
+                    research_diag,
+                    supplemental,
                 )
 
-            digest = build_gtm_research_digest(research_input)
-            truncation_notes = list(digest.get("digest_truncation_notes", []))
-            system_prompt = load_gtm_system_prompt(self._prompt_path)
-            user_prompt = _format_user_prompt(digest)
+            user_prompt, system_prompt, truncation_notes = self._build_llm_request(
+                effective_input
+            )
 
             llm_service = self._get_llm_service()
-            gen_result = llm_service.generate_structured(
-                prompt=user_prompt,
-                system_instruction=system_prompt,
-                response_schema=GTMStrategyLLMOutput,
-                temperature=self._temperature,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "prompt": user_prompt,
+                "system_instruction": system_prompt,
+                "response_schema": GTMStrategyLLMOutput,
+                "temperature": self._temperature,
+            }
+            if isinstance(llm_service, LLMFallbackService):
+                gen_kwargs["allow_repair"] = True
+                gen_kwargs["allow_partial_recovery"] = True
+            gen_result = llm_service.generate_structured(**gen_kwargs)
             llm_meta: LLMExecutionMetadata = gen_result.metadata
-            return _ground_and_assemble_response(
-                gen_result.data,
-                research_input=research_input,
-                mode="live",
-                provider=llm_meta.provider,
-                model=llm_meta.model,
-                digest_truncation_notes=truncation_notes,
-                fallback_used=llm_meta.fallback_used,
-                attempted_providers=llm_meta.attempted_providers,
-                fallback_reason=llm_meta.fallback_reason,
+            return self._attach_research_metadata(
+                _ground_and_assemble_response(
+                    gen_result.data,
+                    research_input=effective_input,
+                    mode="live",
+                    provider=llm_meta.provider,
+                    model=llm_meta.model,
+                    digest_truncation_notes=truncation_notes,
+                    fallback_used=llm_meta.fallback_used,
+                    attempted_providers=llm_meta.attempted_providers,
+                    fallback_reason=llm_meta.fallback_reason,
+                    provider_attempt_details=llm_meta.attempt_details,
+                    structured_output_diagnostics=llm_meta.structured_output_diagnostics,
+                ),
+                research_diag,
+                supplemental,
             )
         except (
             LLMRouterError,
@@ -2370,44 +2572,179 @@ class GTMStrategyAgent:
             error_code, error_message, attempted, fallback_reason = (
                 _classify_llm_exception(exc)
             )
+            structured_diag = getattr(exc, "structured_output_diagnostics", None)
             if isinstance(exc, ValidationError):
                 error_code = "invalid_llm_output"
                 error_message = (
                     "Structured GTM Strategy response failed Pydantic validation."
                 )
+                if structured_diag is None:
+                    structured_diag = build_structured_output_diagnostics(
+                        primary_provider=attempted[0] if attempted else None,
+                        primary_attempt_status="validation_error",
+                        final_error=exc,
+                    )
             logger.warning(
                 "GTMStrategyAgent execution failed with %s (mode=%s, attempted=%s)",
                 error_code,
                 self._mode,
                 attempted,
             )
-            return _failure_response(
-                mode=self._mode,
-                error_code=error_code,
-                error_message=error_message,
-                research_input=research_input,
-                attempted_providers=attempted,
-                fallback_reason=fallback_reason,
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code=error_code,
+                    error_message=error_message,
+                    research_input=effective_input,
+                    attempted_providers=attempted,
+                    fallback_reason=fallback_reason,
+                    provider_attempt_details=getattr(exc, "attempt_details", ()),
+                    structured_output_diagnostics=structured_diag,
+                ),
+                research_diag,
+                supplemental,
             )
         except Exception:  # noqa: BLE001
             logger.exception(
                 "Unexpected error in GTMStrategyAgent (mode=%s)", self._mode
             )
-            return _failure_response(
-                mode=self._mode,
-                error_code="unexpected_error",
-                error_message=(
-                    "An unexpected error occurred during GTM Strategy analysis."
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code="unexpected_error",
+                    error_message=(
+                        "An unexpected error occurred during GTM Strategy analysis."
+                    ),
+                    research_input=effective_input,
                 ),
-                research_input=research_input,
+                research_diag,
+                supplemental,
             )
 
     async def arun(
         self,
         research_input: Phase2ResearchInput | None,
     ) -> GTMStrategyResponse:
-        """Async wrapper executing `run()` off the event loop with cooperative cancellation."""
-        return await run_in_cancellable_thread(self.run, research_input)
+        """Execute GTM strategy through the native async structured router."""
+        if not isinstance(research_input, Phase2ResearchInput):
+            return _failure_response(
+                mode=self._mode,
+                error_code="invalid_research_input",
+                error_message="GTM Strategy analysis requires a valid Phase2ResearchInput.",
+            )
+        effective_input, research_diag, supplemental = (
+            await self._arun_supplemental_research(research_input)
+        )
+        if not effective_input.readiness.can_run_strategic_analysis:
+            return self._attach_research_metadata(
+                _insufficient_evidence_response(effective_input, mode=self._mode),
+                research_diag,
+                supplemental,
+            )
+        try:
+            if self._mode == "demo":
+                return self._attach_research_metadata(
+                    _ground_and_assemble_response(
+                        _generate_demo_proposal(effective_input),
+                        research_input=effective_input,
+                        mode="demo",
+                        provider="demo",
+                        model="deterministic-gtm-v1",
+                        attempted_providers=["demo"],
+                    ),
+                    research_diag,
+                    supplemental,
+                )
+            user_prompt, system_prompt, truncation_notes = self._build_llm_request(
+                effective_input
+            )
+            llm_service = self._get_llm_service()
+            gen_kwargs_async: dict[str, Any] = {
+                "prompt": user_prompt,
+                "system_instruction": system_prompt,
+                "response_schema": GTMStrategyLLMOutput,
+                "temperature": self._temperature,
+            }
+            if isinstance(llm_service, LLMFallbackService):
+                gen_kwargs_async["allow_repair"] = True
+                gen_kwargs_async["allow_partial_recovery"] = True
+                gen_kwargs_async["operation"] = "gtm_strategy"
+            gen_result = await llm_service.agenerate_structured(**gen_kwargs_async)
+            meta: LLMExecutionMetadata = gen_result.metadata
+            return self._attach_research_metadata(
+                _ground_and_assemble_response(
+                    gen_result.data,
+                    research_input=effective_input,
+                    mode="live",
+                    provider=meta.provider,
+                    model=meta.model,
+                    digest_truncation_notes=truncation_notes,
+                    fallback_used=meta.fallback_used,
+                    attempted_providers=meta.attempted_providers,
+                    fallback_reason=meta.fallback_reason,
+                    provider_attempt_details=meta.attempt_details,
+                    structured_output_diagnostics=meta.structured_output_diagnostics,
+                ),
+                research_diag,
+                supplemental,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (
+            LLMRouterError, GeminiProviderError, GroqProviderError, TimeoutError, ValidationError
+        ) as exc:
+            code, message, attempted, fallback_reason = _classify_llm_exception(exc)
+            structured_diag = getattr(exc, "structured_output_diagnostics", None)
+            if isinstance(exc, ValidationError):
+                code = "invalid_llm_output"
+                message = "Structured GTM Strategy response failed Pydantic validation."
+                if structured_diag is None:
+                    structured_diag = build_structured_output_diagnostics(
+                        primary_provider=attempted[0] if attempted else None,
+                        primary_attempt_status="validation_error",
+                        final_error=exc,
+                    )
+            attempt_summary = [
+                {
+                    "provider": item.get("provider"),
+                    "model": item.get("model"),
+                    "status": item.get("attempt_status"),
+                    "classification": item.get("classification"),
+                    "failure_category": item.get("failure_category"),
+                    "retryable": item.get("retryable"),
+                    "http_status": item.get("http_status"),
+                    "duration_ms": item.get("duration_ms"),
+                }
+                for item in (getattr(exc, "attempt_details", None) or [])
+                if isinstance(item, dict)
+            ]
+            logger.warning(
+                "GTMStrategyAgent async execution failed with %s (mode=%s, attempted=%s, attempts=%s)",
+                code, self._mode, attempted, attempt_summary,
+            )
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode, error_code=code, error_message=message,
+                    research_input=effective_input, attempted_providers=attempted,
+                    fallback_reason=fallback_reason,
+                    provider_attempt_details=getattr(exc, "attempt_details", ()),
+                    structured_output_diagnostics=structured_diag,
+                ),
+                research_diag,
+                supplemental,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Unexpected async error in GTMStrategyAgent (mode=%s)", self._mode)
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code="unexpected_error",
+                    error_message="An unexpected error occurred during GTM Strategy analysis.",
+                    research_input=effective_input,
+                ),
+                research_diag,
+                supplemental,
+            )
 
 
 __all__ = [

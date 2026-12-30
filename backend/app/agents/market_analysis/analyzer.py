@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from app.agents.market_analysis.schemas import (
     CustomerAnalysis,
@@ -58,6 +59,7 @@ class AnalysisSynthesisResult:
     limitations: list[str]
     llm_metadata: LLMExecutionMetadata | None
     llm_degraded: bool
+    attempt_details: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _filter_source_ids(source_ids: list[str], valid_ids: set[str]) -> list[str]:
@@ -215,13 +217,22 @@ class MarketEvidenceAnalyzer:
         )
 
         try:
-            result = self._llm_service.generate_structured(
-                prompt=prompt,
-                system_instruction=_ANALYZER_SYSTEM_PROMPT,
-                response_schema=EvidenceSynthesisLLMOutput,
-                temperature=0.15,
-            )
-        except (LLMRouterError, GeminiProviderError, GroqProviderError):
+            gen_kwargs: dict[str, Any] = {
+                "prompt": prompt,
+                "system_instruction": _ANALYZER_SYSTEM_PROMPT,
+                "response_schema": EvidenceSynthesisLLMOutput,
+                "temperature": 0.15,
+            }
+            if isinstance(self._llm_service, LLMFallbackService):
+                gen_kwargs["allow_repair"] = True
+                gen_kwargs["operation"] = "evidence_analysis"
+            result = self._llm_service.generate_structured(**gen_kwargs)
+        except (LLMRouterError, GeminiProviderError, GroqProviderError) as exc:
+            failed_details = [
+                {**item, "operation": item.get("operation") or "evidence_analysis"}
+                for item in (getattr(exc, "attempt_details", None) or [])
+                if isinstance(item, dict)
+            ]
             return AnalysisSynthesisResult(
                 trends=[],
                 customer_analysis=CustomerAnalysis(),
@@ -233,6 +244,7 @@ class MarketEvidenceAnalyzer:
                 ],
                 llm_metadata=None,
                 llm_degraded=True,
+                attempt_details=failed_details,
             )
 
         (
@@ -251,4 +263,5 @@ class MarketEvidenceAnalyzer:
             limitations=llm_limitations,
             llm_metadata=result.metadata,
             llm_degraded=False,
+            attempt_details=result.metadata.attempt_details,
         )

@@ -55,7 +55,12 @@ class StartupSubmission(BaseModel):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    run_id: str = Field(default_factory=lambda: str(uuid4()), min_length=1, max_length=128)
+    run_id: str = Field(
+        default_factory=lambda: str(uuid4()),
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]{1,128}$",
+    )
     idea: str = Field(min_length=20, max_length=4000)
     target_geography: str = Field(min_length=2, max_length=120)
     target_customer: str | None = Field(default=None, max_length=300)

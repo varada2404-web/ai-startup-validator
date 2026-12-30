@@ -38,9 +38,16 @@ from app.agents.competitor_analysis.schemas import (
 from app.agents.gtm_strategy.agent import GTMStrategyAgent
 from app.agents.gtm_strategy.schemas import GTMExecutionMetadata, GTMStrategyResponse
 from app.agents.market_analysis.schemas import (
+    ConfidenceLevel,
+    CustomerAnalysis,
+    MarketAnalysisExecutionMetadata,
     MarketAnalysisResponse,
     MarketAnalysisStatus,
+    MarketGrowth,
     MarketOverview,
+    MarketSizeBreakdown,
+    MarketSizeEstimate,
+    MarketSizingMethod,
 )
 from app.agents.mvp_recommendation.agent import MVPRecommendationAgent
 from app.agents.mvp_recommendation.schemas import (
@@ -126,7 +133,15 @@ def _agent1_output(
 def _agent2_output(
     status_val: MarketAnalysisStatus = MarketAnalysisStatus.COMPLETED,
 ) -> MarketAnalysisResponse:
-    return MarketAnalysisResponse.model_construct(
+    def unavailable(label: str) -> MarketSizeEstimate:
+        return MarketSizeEstimate(
+            value=None,
+            method=MarketSizingMethod.UNAVAILABLE,
+            geography="India",
+            unavailable_reason=f"{label} is not required by this graph fixture.",
+        )
+
+    return MarketAnalysisResponse(
         status=status_val,
         market_overview=MarketOverview(
             industry="Retail technology",
@@ -135,7 +150,25 @@ def _agent2_output(
             target_geography=["India"],
             target_customer_segments=["Independent retail shop owners"],
         ),
+        market_size=MarketSizeBreakdown(
+            currency="USD",
+            tam=unavailable("TAM"),
+            sam=unavailable("SAM"),
+            som=unavailable("SOM"),
+        ),
+        market_growth=MarketGrowth(),
+        customer_analysis=CustomerAnalysis(),
         evidence=[],
+        overall_confidence=ConfidenceLevel.LOW,
+        execution_metadata=MarketAnalysisExecutionMetadata(
+            queries_planned=0,
+            queries_executed=0,
+            successful_queries=0,
+            failed_queries=0,
+            raw_results_count=0,
+            deduplicated_results_count=0,
+            evidence_items_count=0,
+        ),
     )
 
 
@@ -340,6 +373,24 @@ class _FakeStrategicAgent:
         return self._response
 
 
+class _DeadlineHeldStrategicAgent:
+    """Signals entry and remains blocked until cancellation or explicit release."""
+
+    def __init__(self, started: asyncio.Event, release: asyncio.Event) -> None:
+        self.started = started
+        self.release = release
+        self.calls = 0
+        self.started_at: float | None = None
+
+    async def arun(self, research_input: Phase2ResearchInput) -> Any:
+        del research_input
+        self.calls += 1
+        self.started_at = time.monotonic()
+        self.started.set()
+        await self.release.wait()
+        return None
+
+
 class _ControllableSyncLLM:
     """Thread-safe StructuredLLMProvider double supporting fallback, hold, and gates."""
 
@@ -349,8 +400,8 @@ class _ControllableSyncLLM:
         *,
         hold_seconds: float = 0.0,
         fail_with: Exception | None = None,
-        entered_event: threading.Event | None = None,
-        release_event: threading.Event | None = None,
+        entered_event: asyncio.Event | None = None,
+        release_event: asyncio.Event | None = None,
     ) -> None:
         self.provider_name = provider_name
         self._hold_seconds = hold_seconds
@@ -386,6 +437,33 @@ class _ControllableSyncLLM:
                 self._release_event.wait(timeout=5.0)
             if self._hold_seconds > 0:
                 time.sleep(self._hold_seconds)
+            if self._fail_with is not None:
+                raise self._fail_with
+            return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
+        finally:
+            with self._lock:
+                self.active -= 1
+
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        del prompt, system_instruction, response_schema, temperature
+        with self._lock:
+            self.calls += 1
+            self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+        if self._entered_event is not None:
+            self._entered_event.set()
+        try:
+            if self._release_event is not None:
+                await self._release_event.wait()
+            if self._hold_seconds > 0:
+                await asyncio.sleep(self._hold_seconds)
             if self._fail_with is not None:
                 raise self._fail_with
             return json.dumps({"status": "insufficient_evidence", "confidence": "insufficient"})
@@ -850,6 +928,72 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
         assert out_during["strategic_status"] == StrategicStatus.PARTIAL
 
     @pytest.mark.asyncio
+    async def test_shared_workflow_deadline_expires_during_concurrent_phase2(self):
+        policy = GraphExecutionPolicy(
+            workflow_timeout_seconds=0.5,
+            swot_timeout_seconds=5.0,
+            mvp_timeout_seconds=5.0,
+            gtm_timeout_seconds=5.0,
+            min_node_budget_seconds=0.01,
+        )
+        started = [asyncio.Event() for _ in range(3)]
+        releases = [asyncio.Event() for _ in range(3)]
+        agents = [
+            _DeadlineHeldStrategicAgent(started[i], releases[i]) for i in range(3)
+        ]
+        a1, a2, a3 = _ok_phase1()
+        graph = build_two_phase_graph(
+            agent1_runner=a1,
+            agent2_agent=a2,
+            agent3_agent=a3,
+            swot_agent=agents[0],
+            mvp_agent=agents[1],
+            gtm_agent=agents[2],
+            policy=policy,
+        )
+        task = asyncio.create_task(
+            graph.ainvoke(create_initial_state(_submission("run-shared-deadline"), policy=policy))
+        )
+
+        try:
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), timeout=2.0)
+            assert all(agent.calls == 1 for agent in agents)
+            assert all(not release.is_set() for release in releases)
+            final = await asyncio.wait_for(task, timeout=2.0)
+        finally:
+            for release in releases:
+                release.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        assert final["swot_status"] == AgentStatus.FAILED
+        assert final["mvp_status"] == AgentStatus.FAILED
+        assert final["gtm_status"] == AgentStatus.FAILED
+        assert final["swot_output"] is None
+        assert final["mvp_output"] is None
+        assert final["gtm_output"] is None
+        for errors_key in ("swot_errors", "mvp_errors", "gtm_errors"):
+            assert final[errors_key][0].code == "timeout"
+        assert final["strategic_status"] == StrategicStatus.FAILED
+        assert final["node_attempts"][NODE_SWOT] == 1
+        assert final["node_attempts"][NODE_MVP] == 1
+        assert final["node_attempts"][NODE_GTM] == 1
+        for node in (NODE_SWOT, NODE_MVP, NODE_GTM):
+            assert final["node_retries"][node]["retries"] == 0
+        assert final["overall_status"] == OrchestrationStatus.SUCCEEDED
+        assert final["final_evaluation_status"] == AgentStatus.SUCCEEDED
+        assert final["final_evaluation"] is not None
+        assert final["final_evaluation"].metadata.overall_workflow_status == "partial"
+        assert final["final_evaluation"].metadata.completeness == "limited"
+        assert all(node in final["budget_exhausted_nodes"] for node in (NODE_SWOT, NODE_MVP, NODE_GTM))
+        assert all(agent.started_at is not None for agent in agents)
+        assert all(agent.started_at < final["workflow_deadline_monotonic"] for agent in agents)
+        assert set(
+            final["final_evaluation"].execution_and_limitations.timed_out_or_budget_exhausted_nodes
+        ) == {NODE_SWOT, NODE_MVP, NODE_GTM}
+
+    @pytest.mark.asyncio
     async def test_scenario_8_cancellation_during_phase1_and_phase2_releases_permits(self):
         """Scenario 8: Cancellation in Phase 1 and Phase 2 propagates cleanly and frees permits."""
         # 8a: Cancel during Phase 1 (Agent 3 in-flight async wait)
@@ -878,8 +1022,8 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
             groq_max_concurrent=1,
             acquire_timeout_seconds=5.0,
         )
-        entered = threading.Event()
-        release = threading.Event()
+        entered = asyncio.Event()
+        release = asyncio.Event()
         gemini_blocking = _ControllableSyncLLM(
             "gemini", entered_event=entered, release_event=release
         )
@@ -897,20 +1041,14 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
             strategic_llm_service=llm_service,
         )
         t2 = asyncio.create_task(g_p2.ainvoke(create_initial_state(_submission("run-sc8-p2"))))
-        # Wait until the first strategic worker acquires the sole Gemini permit
-        for _ in range(100):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set()
-        # Give sibling queued threads a moment to enter the permit wait queue
-        await asyncio.sleep(0.04)
+        # Wait until the first native async strategic request acquires its permit.
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
 
         t2.cancel()
         with pytest.raises(asyncio.CancelledError):
             await t2
 
-        # Release the first in-flight worker so its permit returns; queued waiters must abort!
+        # Unblock the test double as a cleanup fallback; cancellation itself cancels its await.
         release.set()
         for _ in range(100):
             if budget.snapshot()["gemini"]["active_calls"] == 0:
@@ -1055,25 +1193,25 @@ class TestStep4GEPhaseDActualAgentIntegration:
     ):
         """Real SWOT, MVP, GTM in DEMO mode share one Phase2ResearchInput with 0 external calls."""
         received: dict[str, Phase2ResearchInput] = {}
-        orig_swot_run = SWOTRiskAgent.run
-        orig_mvp_run = MVPRecommendationAgent.run
-        orig_gtm_run = GTMStrategyAgent.run
+        orig_swot_arun = SWOTRiskAgent.arun
+        orig_mvp_arun = MVPRecommendationAgent.arun
+        orig_gtm_arun = GTMStrategyAgent.arun
 
-        def _spy_swot(self, ri: Phase2ResearchInput):
+        async def _spy_swot(self, ri: Phase2ResearchInput):
             received["swot"] = ri
-            return orig_swot_run(self, ri)
+            return await orig_swot_arun(self, ri)
 
-        def _spy_mvp(self, ri: Phase2ResearchInput):
+        async def _spy_mvp(self, ri: Phase2ResearchInput):
             received["mvp"] = ri
-            return orig_mvp_run(self, ri)
+            return await orig_mvp_arun(self, ri)
 
-        def _spy_gtm(self, ri: Phase2ResearchInput):
+        async def _spy_gtm(self, ri: Phase2ResearchInput):
             received["gtm"] = ri
-            return orig_gtm_run(self, ri)
+            return await orig_gtm_arun(self, ri)
 
-        monkeypatch.setattr(SWOTRiskAgent, "run", _spy_swot)
-        monkeypatch.setattr(MVPRecommendationAgent, "run", _spy_mvp)
-        monkeypatch.setattr(GTMStrategyAgent, "run", _spy_gtm)
+        monkeypatch.setattr(SWOTRiskAgent, "arun", _spy_swot)
+        monkeypatch.setattr(MVPRecommendationAgent, "arun", _spy_mvp)
+        monkeypatch.setattr(GTMStrategyAgent, "arun", _spy_gtm)
 
         # Ensure any accidental network/Tavily/Gemini/Groq client call would explode loudly!
         import app.providers.gemini as gemini_mod

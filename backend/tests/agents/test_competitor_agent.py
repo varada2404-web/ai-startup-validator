@@ -42,6 +42,10 @@ def _make_result(
     text: str = "A tool for HR teams",
     category: str = "direct_competitors",
     query: str = "test query",
+    published_at: datetime | None = None,
+    retrieved_at: datetime | None = None,
+    provider_score: float | None = None,
+    provider_metadata: dict[str, str | int | float | bool | None] | None = None,
 ) -> SearchResult:
     return SearchResult(
         url=url,
@@ -50,8 +54,11 @@ def _make_result(
         query=query,
         category=category,  # type: ignore[arg-type]
         text=text,
-        retrieved_at=datetime.now(UTC),
+        retrieved_at=retrieved_at or datetime.now(UTC),
         simulated=False,
+        published_at=published_at,
+        provider_score=provider_score,
+        provider_metadata=provider_metadata,
     )
 
 
@@ -353,13 +360,14 @@ class TestQueryGeneration:
             assert idea in query, f"Idea missing from query: '{query}'"
 
     def test_generates_correct_number_of_queries(self):
-        """Should generate one query per template."""
+        """The regional query is omitted when no target geography is supplied."""
         from app.agents.competitor_analysis.agent import (
             COMPETITOR_QUERY_TEMPLATES,
             _build_queries,
         )
         queries = _build_queries("test idea")
-        assert len(queries) == len(COMPETITOR_QUERY_TEMPLATES)
+        assert len(queries) == len(COMPETITOR_QUERY_TEMPLATES) - 1
+        assert len(queries) <= 6
 
     def test_dynamic_year_in_queries(self):
         """The year in queries must match the current year."""
@@ -378,6 +386,7 @@ class TestQueryGeneration:
         queries = [query.casefold() for query, _, _ in calls]
         assert any("competitors" in query and "in india" in query for query in queries)
         assert any("platforms" in query and "in india" in query for query in queries)
+        assert any("local and regional competitors" in query for query in queries)
 
     def test_customer_segment_is_used_in_searches_sent_to_provider(self):
         calls = _recorded_queries(
@@ -385,7 +394,7 @@ class TestQueryGeneration:
         )
         queries = [query.casefold() for query, _, _ in calls]
         assert any("serving small retail businesses" in query for query in queries)
-        assert any("alternatives and substitute solutions for small retail businesses" in query
+        assert any("manual workflows" in query and "small retail businesses" in query
                    for query in queries)
 
     def test_geography_and_customer_use_differentiated_search_intents(self):
@@ -395,16 +404,19 @@ class TestQueryGeneration:
             target_customer="small retail businesses",
         )
         queries = [query.casefold() for query, _, _ in calls]
-        assert any("competitors and alternatives in india" in query for query in queries)
+        assert any("competitors serving small retail businesses in india" in query
+                   for query in queries)
         assert any("serving small retail businesses in india" in query for query in queries)
-        assert any("substitute solutions for small retail businesses" in query for query in queries)
-        assert any("global" in query and "small retail businesses" in query for query in queries)
+        assert any("manual workflows" in query and "small retail businesses" in query
+                   for query in queries)
+        assert any("local and regional competitors" in query for query in queries)
 
     def test_missing_geography_keeps_global_search_without_inventing_location(self):
         calls = _recorded_queries("AI inventory management software")
         queries = [query.casefold() for query, _, _ in calls]
         assert any("global" in query and "competitors" in query for query in queries)
         assert not any(" in india" in query or " in usa" in query for query in queries)
+        assert not any("local and regional" in query for query in queries)
 
     def test_missing_customer_is_handled_without_inventing_a_segment(self):
         calls = _recorded_queries(
@@ -412,8 +424,10 @@ class TestQueryGeneration:
         )
         queries = [query.casefold() for query, _, _ in calls]
         assert all("serving " not in query for query in queries)
-        assert any("global ai inventory management software competitors" in query
-                   for query in queries)
+        assert any(
+            "ai inventory management software competitors in india" in query
+            for query in queries
+        )
 
     def test_duplicate_queries_are_removed_before_search(self, monkeypatch):
         from app.agents.competitor_analysis import agent as competitor_agent_module
@@ -451,9 +465,96 @@ class TestQueryGeneration:
         queries = [query.casefold() for query, _, _ in calls]
         assert any("in india" in query for query in queries)
         assert any("small and medium retail businesses" in query for query in queries)
+        assert any("retail technology inventory management" in query for query in queries)
+
+    def test_emerging_queries_use_current_context_and_respect_six_query_cap(self):
+        calls = _recorded_queries(
+            "AI-powered inventory management",
+            context=_agent3_context(),
+        )
+        queries = [query.casefold() for query, _, _ in calls]
+        assert len(queries) <= 6
+        assert any(
+            "emerging startups" in query
+            and "inventory management" in query
+            and "in india" in query
+            for query in queries
+        )
+
+    def test_local_and_regional_queries_are_omitted_without_geography(self):
+        queries = [
+            query.casefold()
+            for query, _, _ in _recorded_queries("AI inventory management software")
+        ]
+        assert not any("local and regional" in query for query in queries)
 
 
 class TestEvidenceValidation:
+    def test_source_metadata_survives_duplicate_deduplication_and_report_construction(self):
+        from app.agents.competitor_analysis.agent import _prepare_sources
+
+        published = datetime(2025, 1, 15, tzinfo=UTC)
+        retrieved_a = datetime(2025, 2, 1, 10, tzinfo=UTC)
+        retrieved_b = datetime(2025, 2, 2, 10, tzinfo=UTC)
+        first = _make_result(
+            url="https://acme.example/product",
+            title="Acme inventory",
+            text="Acme provides inventory software.",
+            query="inventory competitors",
+            published_at=published,
+            retrieved_at=retrieved_a,
+            provider_score=0.82,
+            provider_metadata={"country": "India", "rank": 1},
+        )
+        second = _make_result(
+            url="https://acme.example/product",
+            title="Acme inventory",
+            text="Acme provides inventory software.",
+            query="retail software India",
+            category="alternatives",
+            published_at=published,
+            retrieved_at=retrieved_b,
+            provider_score=0.91,
+            provider_metadata={"country": "India", "rank": 2},
+        )
+
+        sources = _prepare_sources([first, second])
+        assert len(sources) == 1
+        source = sources[0]
+        assert source.published_at == published
+        assert source.retrieved_at == retrieved_a
+        assert source.provider_score == 0.82
+        assert source.provider_metadata == {"country": "India", "rank": 1}
+        assert len(source.occurrences) == 2
+        assert [item.provider_score for item in source.occurrences] == [0.82, 0.91]
+        assert [item.retrieved_at for item in source.occurrences] == [retrieved_a, retrieved_b]
+        assert source.occurrences[1].provider_metadata == {
+            "country": "India",
+            "rank": 2,
+        }
+
+        provider = FixedSearchProvider([first, second])
+        report = asyncio.run(
+            CompetitorDiscoveryAgent(search_provider=provider).run(
+                "Inventory software for Indian retailers"
+            )
+        )
+        assert len(report.sources) == 1
+        assert report.sources[0].source_id == source.source_id
+        assert report.sources[0].published_at == published
+        assert report.sources[0].occurrences == source.occurrences
+
+    def test_sources_without_optional_provider_metadata_remain_valid(self):
+        source = EvidenceSource(
+            source_id="src_legacy",
+            url="https://example.com/legacy",
+            text="Legacy evidence excerpt.",
+        )
+        assert source.published_at is None
+        assert source.retrieved_at is None
+        assert source.provider_score is None
+        assert source.provider_metadata is None
+
     def test_official_url_requires_explicit_source_statement_and_exact_url(self):
         official_result = _make_result(
             url="https://acme.example/",
@@ -891,12 +992,15 @@ class TestEvidenceValidation:
     def test_duplicate_source_content_preserves_distinct_retrieval_occurrences(self):
         from app.agents.competitor_analysis.agent import _prepare_sources
 
+        first_retrieved_at = datetime(2025, 2, 1, 10, tzinfo=UTC)
+        second_retrieved_at = datetime(2025, 2, 2, 10, tzinfo=UTC)
         first = _make_result(
             url="https://acme.example/product",
             title="Acme Inventory",
             text="Acme provides inventory management software.",
             query="inventory competitors",
             category="direct_competitors",
+            retrieved_at=first_retrieved_at,
         )
         second = _make_result(
             url="https://acme.example/product",
@@ -904,6 +1008,7 @@ class TestEvidenceValidation:
             text="Acme provides inventory management software.",
             query="retail inventory alternatives",
             category="alternatives",
+            retrieved_at=second_retrieved_at,
         )
 
         sources = _prepare_sources([first, second, first])
@@ -913,8 +1018,16 @@ class TestEvidenceValidation:
         assert sources[0].source_id == _source_id(first) == _source_id(second)
         assert reversed_sources[0].source_id == sources[0].source_id
         assert sources[0].occurrences == [
-            SourceOccurrence(query="inventory competitors", category="direct_competitors"),
-            SourceOccurrence(query="retail inventory alternatives", category="alternatives"),
+            SourceOccurrence(
+                query="inventory competitors",
+                category="direct_competitors",
+                retrieved_at=first_retrieved_at,
+            ),
+            SourceOccurrence(
+                query="retail inventory alternatives",
+                category="alternatives",
+                retrieved_at=second_retrieved_at,
+            ),
         ]
         occurrence_content = {(item.query, item.category) for item in sources[0].occurrences}
         reversed_occurrence_content = {

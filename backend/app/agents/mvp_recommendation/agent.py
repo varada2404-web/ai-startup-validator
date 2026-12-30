@@ -17,6 +17,7 @@ returns a validated, deterministically prioritized `MVPRecommendationResponse`:
 
 from __future__ import annotations
 
+import asyncio
 import heapq
 import logging
 import re
@@ -75,7 +76,6 @@ from app.graph.phase2_digest import (
 )
 from app.providers.gemini import GeminiProviderError, GeminiTimeoutError
 from app.providers.groq import GroqProviderError, GroqTimeoutError
-from app.providers.llm_budget import run_in_cancellable_thread
 from app.providers.llm_router import (
     LLMAllProvidersFailedError,
     LLMExecutionMetadata,
@@ -83,6 +83,16 @@ from app.providers.llm_router import (
     LLMInvalidOutputError,
     LLMOutputValidationError,
     LLMRouterError,
+    StructuredOutputDiagnostics,
+    build_structured_output_diagnostics,
+)
+from app.schemas.diagnostics import AgentResearchDiagnostics
+from app.services.shared_research import (
+    SharedResearchRequest,
+    SharedResearchService,
+    SupplementalResearchRecord,
+    augment_phase2_research_input,
+    build_mvp_research_gaps,
 )
 
 logger = logging.getLogger(__name__)
@@ -768,10 +778,32 @@ def _ground_and_assemble_response(
     fallback_used: bool = False,
     attempted_providers: Sequence[str] = (),
     fallback_reason: str | None = None,
+    provider_attempt_details: Sequence[dict[str, Any]] = (),
+    structured_output_diagnostics: StructuredOutputDiagnostics | None = None,
 ) -> MVPRecommendationResponse:
     """Validate every MVP section deterministically, prioritize features, and revalidate."""
     rejected: list[MVPRejectedItemRecord] = []
     item_issues: list[GroundingValidationIssue] = []
+
+    if (
+        structured_output_diagnostics is not None
+        and structured_output_diagnostics.partial_recovery_status == "recovered"
+    ):
+        for omitted in structured_output_diagnostics.omitted_elements:
+            rejected.append(
+                MVPRejectedItemRecord(
+                    item_id=(
+                        f"{omitted.section}[{omitted.index}]"
+                        if omitted.index is not None
+                        else omitted.section
+                    ),
+                    section=omitted.section,
+                    title_or_statement=omitted.reason[:300],
+                    epistemic_type=None,
+                    reason_codes=(omitted.error_category,),
+                    messages=(omitted.reason,),
+                )
+            )
 
     # 1. Problem-Solution Definition
     problem_solution: ProblemSolutionDefinition | None = None
@@ -1291,6 +1323,8 @@ def _ground_and_assemble_response(
                 fallback_used=fallback_used,
                 attempted_providers=list(attempted_providers),
                 fallback_reason=fallback_reason,
+                provider_attempt_details=list(provider_attempt_details),
+                structured_output_diagnostics=structured_output_diagnostics,
                 grounding_passed=False,
                 grounding_error_count=sum(
                     1 for i in item_issues if _issue_rejects_item(i)
@@ -1371,6 +1405,8 @@ def _ground_and_assemble_response(
             fallback_used=fallback_used,
             attempted_providers=list(attempted_providers),
             fallback_reason=fallback_reason,
+            provider_attempt_details=list(provider_attempt_details),
+            structured_output_diagnostics=structured_output_diagnostics,
             rejected_items_count=len(rejected),
             rejected_items=rejected,
             digest_truncation_notes=list(digest_truncation_notes),
@@ -1940,6 +1976,8 @@ def _failure_response(
     research_input: Phase2ResearchInput | None = None,
     attempted_providers: Sequence[str] = (),
     fallback_reason: str | None = None,
+    provider_attempt_details: Sequence[dict[str, Any]] = (),
+    structured_output_diagnostics: StructuredOutputDiagnostics | None = None,
 ) -> MVPRecommendationResponse:
     limitations: list[str] = [error_message]
     missing_info: list[str] = []
@@ -1982,6 +2020,8 @@ def _failure_response(
             fallback_used=len(attempted_providers) > 1,
             attempted_providers=list(attempted_providers),
             fallback_reason=fallback_reason,
+            provider_attempt_details=list(provider_attempt_details),
+            structured_output_diagnostics=structured_output_diagnostics,
             grounding_passed=False,
             error_code=error_code,
             error_message=error_message,
@@ -2081,6 +2121,7 @@ class MVPRecommendationAgent:
         *,
         mode: MVPExecutionMode = "demo",
         llm_service: LLMFallbackService | None = None,
+        research_service: SharedResearchService | None = None,
         prompt_path: Path | None = None,
         temperature: float = 0.2,
     ) -> None:
@@ -2088,6 +2129,7 @@ class MVPRecommendationAgent:
             raise ValueError(f"Unsupported MVPRecommendationAgent mode: {mode!r}.")
         self._mode: MVPExecutionMode = mode
         self._llm_service = llm_service
+        self._research_service = research_service
         self._prompt_path = prompt_path
         self._temperature = temperature
 
@@ -2095,10 +2137,129 @@ class MVPRecommendationAgent:
     def mode(self) -> MVPExecutionMode:
         return self._mode
 
+    def _build_research_request(
+        self, research_input: Phase2ResearchInput
+    ) -> SharedResearchRequest:
+        return SharedResearchRequest(
+            agent_id="mvp_recommendation",
+            idea=research_input.normalized_idea,
+            target_geography=research_input.target_geography,
+            target_customer=research_input.target_customer,
+            research_objective=(
+                "Investigate customer pain points, essential product capabilities, "
+                "existing alternatives, technical feasibility, and implementation constraints."
+            ),
+            existing_sources=list(research_input.aggregated_research.canonical_sources),
+            existing_claims=list(research_input.aggregated_research.claims),
+            identified_gaps=build_mvp_research_gaps(
+                idea=research_input.normalized_idea,
+                target_geography=research_input.target_geography,
+                target_customer=research_input.target_customer,
+            ),
+            max_queries=3,
+            max_results_per_query=3,
+            max_rounds=2,
+            allow_demo_urls=self._mode == "demo",
+        )
+
+    def _run_supplemental_research(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[
+        Phase2ResearchInput,
+        AgentResearchDiagnostics | None,
+        SupplementalResearchRecord | None,
+    ]:
+        if self._research_service is None:
+            return research_input, None, None
+        req = self._build_research_request(research_input)
+        try:
+            result = self._research_service.research(req)
+        except Exception:  # noqa: BLE001
+            logger.warning("MVPRecommendationAgent supplemental research failed; continuing with Phase 1 evidence.")
+            return (
+                research_input,
+                AgentResearchDiagnostics(
+                    agent="mvp_recommendation",
+                    research_enabled=True,
+                    research_availability="available",
+                    research_requested=True,
+                    research_objective=req.research_objective,
+                    research_status="failed",
+                    provider_errors=["research_execution_failed"],
+                    stop_reason="unexpected_research_error",
+                ),
+                None,
+            )
+        effective = augment_phase2_research_input(research_input, result)
+        return (
+            effective,
+            result.diagnostics,
+            result.to_supplemental_record(req.research_objective),
+        )
+
+    async def _arun_supplemental_research(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[
+        Phase2ResearchInput,
+        AgentResearchDiagnostics | None,
+        SupplementalResearchRecord | None,
+    ]:
+        if self._research_service is None:
+            return research_input, None, None
+        req = self._build_research_request(research_input)
+        try:
+            result = await self._research_service.aresearch(req)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.warning("MVPRecommendationAgent async supplemental research failed; continuing with Phase 1 evidence.")
+            return (
+                research_input,
+                AgentResearchDiagnostics(
+                    agent="mvp_recommendation",
+                    research_enabled=True,
+                    research_availability="available",
+                    research_requested=True,
+                    research_objective=req.research_objective,
+                    research_status="failed",
+                    provider_errors=["research_execution_failed"],
+                    stop_reason="unexpected_research_error",
+                ),
+                None,
+            )
+        effective = augment_phase2_research_input(research_input, result)
+        return (
+            effective,
+            result.diagnostics,
+            result.to_supplemental_record(req.research_objective),
+        )
+
+    @staticmethod
+    def _attach_research_metadata(
+        response: MVPRecommendationResponse,
+        research_diag: AgentResearchDiagnostics | None,
+        supplemental: SupplementalResearchRecord | None,
+    ) -> MVPRecommendationResponse:
+        if research_diag is not None:
+            response.execution_metadata.research_diagnostics = research_diag
+        if supplemental is not None:
+            response.execution_metadata.supplemental_research = supplemental
+        return response
+
     def _get_llm_service(self) -> LLMFallbackService:
         if self._llm_service is None:
             self._llm_service = LLMFallbackService()
         return self._llm_service
+
+    def _build_llm_request(
+        self, research_input: Phase2ResearchInput
+    ) -> tuple[str, str, list[str]]:
+        digest = build_mvp_research_digest(research_input)
+        return (
+            _format_user_prompt(digest),
+            load_mvp_system_prompt(self._prompt_path),
+            list(digest.get("digest_truncation_notes", [])),
+        )
 
     def run(
         self,
@@ -2114,47 +2275,68 @@ class MVPRecommendationAgent:
                 ),
             )
 
-        if not research_input.readiness.can_run_strategic_analysis:
-            return _insufficient_evidence_response(
-                research_input,
-                mode=self._mode,
+        effective_input, research_diag, supplemental = self._run_supplemental_research(
+            research_input
+        )
+
+        if not effective_input.readiness.can_run_strategic_analysis:
+            return self._attach_research_metadata(
+                _insufficient_evidence_response(
+                    effective_input,
+                    mode=self._mode,
+                ),
+                research_diag,
+                supplemental,
             )
 
         try:
             if self._mode == "demo":
-                proposal = _generate_demo_proposal(research_input)
-                return _ground_and_assemble_response(
-                    proposal,
-                    research_input=research_input,
-                    mode="demo",
-                    provider="demo",
-                    model="deterministic-mvp-v1",
-                    attempted_providers=["demo"],
+                proposal = _generate_demo_proposal(effective_input)
+                return self._attach_research_metadata(
+                    _ground_and_assemble_response(
+                        proposal,
+                        research_input=effective_input,
+                        mode="demo",
+                        provider="demo",
+                        model="deterministic-mvp-v1",
+                        attempted_providers=["demo"],
+                    ),
+                    research_diag,
+                    supplemental,
                 )
 
-            digest = build_mvp_research_digest(research_input)
-            truncation_notes = list(digest.get("digest_truncation_notes", []))
-            system_prompt = load_mvp_system_prompt(self._prompt_path)
-            user_prompt = _format_user_prompt(digest)
+            user_prompt, system_prompt, truncation_notes = self._build_llm_request(
+                effective_input
+            )
 
             llm_service = self._get_llm_service()
-            gen_result = llm_service.generate_structured(
-                prompt=user_prompt,
-                system_instruction=system_prompt,
-                response_schema=MVPRecommendationLLMOutput,
-                temperature=self._temperature,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "prompt": user_prompt,
+                "system_instruction": system_prompt,
+                "response_schema": MVPRecommendationLLMOutput,
+                "temperature": self._temperature,
+            }
+            if isinstance(llm_service, LLMFallbackService):
+                gen_kwargs["allow_repair"] = True
+                gen_kwargs["allow_partial_recovery"] = True
+            gen_result = llm_service.generate_structured(**gen_kwargs)
             llm_meta: LLMExecutionMetadata = gen_result.metadata
-            return _ground_and_assemble_response(
-                gen_result.data,
-                research_input=research_input,
-                mode="live",
-                provider=llm_meta.provider,
-                model=llm_meta.model,
-                digest_truncation_notes=truncation_notes,
-                fallback_used=llm_meta.fallback_used,
-                attempted_providers=llm_meta.attempted_providers,
-                fallback_reason=llm_meta.fallback_reason,
+            return self._attach_research_metadata(
+                _ground_and_assemble_response(
+                    gen_result.data,
+                    research_input=effective_input,
+                    mode="live",
+                    provider=llm_meta.provider,
+                    model=llm_meta.model,
+                    digest_truncation_notes=truncation_notes,
+                    fallback_used=llm_meta.fallback_used,
+                    attempted_providers=llm_meta.attempted_providers,
+                    fallback_reason=llm_meta.fallback_reason,
+                    provider_attempt_details=llm_meta.attempt_details,
+                    structured_output_diagnostics=llm_meta.structured_output_diagnostics,
+                ),
+                research_diag,
+                supplemental,
             )
         except (
             LLMRouterError,
@@ -2166,44 +2348,178 @@ class MVPRecommendationAgent:
             error_code, error_message, attempted, fallback_reason = (
                 _classify_llm_exception(exc)
             )
+            structured_diag = getattr(exc, "structured_output_diagnostics", None)
             if isinstance(exc, ValidationError):
                 error_code = "invalid_llm_output"
                 error_message = (
                     "Structured MVP Recommendation response failed Pydantic validation."
                 )
+                if structured_diag is None:
+                    structured_diag = build_structured_output_diagnostics(
+                        primary_provider=attempted[0] if attempted else None,
+                        primary_attempt_status="validation_error",
+                        final_error=exc,
+                    )
             logger.warning(
                 "MVPRecommendationAgent execution failed with %s (mode=%s, attempted=%s)",
                 error_code,
                 self._mode,
                 attempted,
             )
-            return _failure_response(
-                mode=self._mode,
-                error_code=error_code,
-                error_message=error_message,
-                research_input=research_input,
-                attempted_providers=attempted,
-                fallback_reason=fallback_reason,
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code=error_code,
+                    error_message=error_message,
+                    research_input=effective_input,
+                    attempted_providers=attempted,
+                    fallback_reason=fallback_reason,
+                    provider_attempt_details=getattr(exc, "attempt_details", ()),
+                    structured_output_diagnostics=structured_diag,
+                ),
+                research_diag,
+                supplemental,
             )
         except Exception:  # noqa: BLE001
             logger.exception(
                 "Unexpected error in MVPRecommendationAgent (mode=%s)", self._mode
             )
-            return _failure_response(
-                mode=self._mode,
-                error_code="unexpected_error",
-                error_message=(
-                    "An unexpected error occurred during MVP Recommendation analysis."
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code="unexpected_error",
+                    error_message=(
+                        "An unexpected error occurred during MVP Recommendation analysis."
+                    ),
+                    research_input=effective_input,
                 ),
-                research_input=research_input,
+                research_diag,
+                supplemental,
             )
 
     async def arun(
         self,
         research_input: Phase2ResearchInput | None,
     ) -> MVPRecommendationResponse:
-        """Async wrapper executing `run()` off the event loop with cooperative cancellation."""
-        return await run_in_cancellable_thread(self.run, research_input)
+        """Execute recommendations through the native async structured router."""
+        if not isinstance(research_input, Phase2ResearchInput):
+            return _failure_response(
+                mode=self._mode,
+                error_code="invalid_research_input",
+                error_message="MVP Recommendation analysis requires a valid Phase2ResearchInput.",
+            )
+        effective_input, research_diag, supplemental = (
+            await self._arun_supplemental_research(research_input)
+        )
+        if not effective_input.readiness.can_run_strategic_analysis:
+            return self._attach_research_metadata(
+                _insufficient_evidence_response(effective_input, mode=self._mode),
+                research_diag,
+                supplemental,
+            )
+        try:
+            if self._mode == "demo":
+                return self._attach_research_metadata(
+                    _ground_and_assemble_response(
+                        _generate_demo_proposal(effective_input),
+                        research_input=effective_input,
+                        mode="demo",
+                        provider="demo",
+                        model="deterministic-mvp-v1",
+                        attempted_providers=["demo"],
+                    ),
+                    research_diag,
+                    supplemental,
+                )
+            user_prompt, system_prompt, truncation_notes = self._build_llm_request(
+                effective_input
+            )
+            llm_service = self._get_llm_service()
+            gen_kwargs_async: dict[str, Any] = {
+                "prompt": user_prompt,
+                "system_instruction": system_prompt,
+                "response_schema": MVPRecommendationLLMOutput,
+                "temperature": self._temperature,
+            }
+            if isinstance(llm_service, LLMFallbackService):
+                gen_kwargs_async["allow_repair"] = True
+                gen_kwargs_async["allow_partial_recovery"] = True
+                gen_kwargs_async["operation"] = "mvp_recommendation"
+            gen_result = await llm_service.agenerate_structured(**gen_kwargs_async)
+            meta: LLMExecutionMetadata = gen_result.metadata
+            return self._attach_research_metadata(
+                _ground_and_assemble_response(
+                    gen_result.data,
+                    research_input=effective_input,
+                    mode="live",
+                    provider=meta.provider,
+                    model=meta.model,
+                    digest_truncation_notes=truncation_notes,
+                    fallback_used=meta.fallback_used,
+                    attempted_providers=meta.attempted_providers,
+                    fallback_reason=meta.fallback_reason,
+                    provider_attempt_details=meta.attempt_details,
+                    structured_output_diagnostics=meta.structured_output_diagnostics,
+                ),
+                research_diag,
+                supplemental,
+            )
+        except asyncio.CancelledError:
+            raise
+        except (
+            LLMRouterError, GeminiProviderError, GroqProviderError, TimeoutError, ValidationError
+        ) as exc:
+            code, message, attempted, fallback_reason = _classify_llm_exception(exc)
+            structured_diag = getattr(exc, "structured_output_diagnostics", None)
+            if isinstance(exc, ValidationError):
+                code = "invalid_llm_output"
+                message = "Structured MVP Recommendation response failed Pydantic validation."
+                if structured_diag is None:
+                    structured_diag = build_structured_output_diagnostics(
+                        primary_provider=attempted[0] if attempted else None,
+                        primary_attempt_status="validation_error",
+                        final_error=exc,
+                    )
+            attempt_summary = [
+                {
+                    "provider": item.get("provider"),
+                    "model": item.get("model"),
+                    "status": item.get("attempt_status"),
+                    "classification": item.get("classification"),
+                    "failure_category": item.get("failure_category"),
+                    "http_status": item.get("http_status"),
+                    "duration_ms": item.get("duration_ms"),
+                }
+                for item in (getattr(exc, "attempt_details", None) or [])
+                if isinstance(item, dict)
+            ]
+            logger.warning(
+                "MVPRecommendationAgent async execution failed with %s (mode=%s, attempted=%s, attempts=%s)",
+                code, self._mode, attempted, attempt_summary,
+            )
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode, error_code=code, error_message=message,
+                    research_input=effective_input, attempted_providers=attempted,
+                    fallback_reason=fallback_reason,
+                    provider_attempt_details=getattr(exc, "attempt_details", ()),
+                    structured_output_diagnostics=structured_diag,
+                ),
+                research_diag,
+                supplemental,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Unexpected async error in MVPRecommendationAgent (mode=%s)", self._mode)
+            return self._attach_research_metadata(
+                _failure_response(
+                    mode=self._mode,
+                    error_code="unexpected_error",
+                    error_message="An unexpected error occurred during MVP Recommendation analysis.",
+                    research_input=effective_input,
+                ),
+                research_diag,
+                supplemental,
+            )
 
 
 __all__ = [

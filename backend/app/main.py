@@ -7,7 +7,6 @@ import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -15,6 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from app.agents.competitor_analysis.agent import CompetitorDiscoveryAgent
+from app.config.settings import load_backend_env
+from app.core.errors import RequestBodySizeLimitMiddleware
 from app.agents.final_evaluation.schemas import FinalEvaluationResponse
 from app.agents.market_analysis import (
     MarketAnalysisAgent,
@@ -87,11 +88,15 @@ from app.schemas.research import (
     ResearchQueryPlan,
     SearchExecutionReport,
 )
+from app.services.input_validator import (
+    SubmissionValidationResult,
+    build_validation_http_error_detail,
+    validate_submission,
+)
+from app.services.shared_research import SharedResearchService
 
-# Load environment variables from a local .env file if present (never overriding real env vars).
-_BACKEND_ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
-load_dotenv(dotenv_path=_BACKEND_ENV_PATH, override=False)
-load_dotenv(override=False)
+# Load environment variables from backend/.env relative to settings.py (independent of CWD).
+load_backend_env(override=True)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +113,7 @@ _EXTRA_CORS_ORIGINS = [
     origin.strip() for origin in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if origin.strip()
 ]
 
+app.add_middleware(RequestBodySizeLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -435,6 +441,7 @@ async def get_two_phase_evaluation_orchestrator(
     request: Request,
     agent1_runner: Agent1Runner = Depends(get_agent1_runner),
     agent2_agent: MarketAnalysisAgent = Depends(get_market_analysis_agent),
+    tavily_provider: TavilyProvider | DemoLegacySearchProvider = Depends(get_tavily_provider),
     shared_llm_service: LLMFallbackService | None = Depends(get_shared_llm_service),
 ) -> AsyncIterator[LangGraphAgentOrchestrator]:
     """Build the opt-in two-phase (6-agent + final composer) LangGraph orchestrator.
@@ -504,6 +511,10 @@ async def get_two_phase_evaluation_orchestrator(
         llm_provider=llm_provider,
         max_concurrent_searches=orchestrator_search_concurrency,
     )
+    shared_research_service = SharedResearchService(
+        sync_provider=tavily_provider,
+        async_provider=search_provider,
+    )
     execution_policy = policy_for_config(
         config,
         enable_live_retries=config.mode == "live",
@@ -517,6 +528,7 @@ async def get_two_phase_evaluation_orchestrator(
             topology="two_phase",
             strategic_mode="live" if config.mode == "live" else "demo",
             strategic_llm_service=shared_llm_service if config.mode == "live" else None,
+            shared_research_service=shared_research_service,
         )
     except Exception as exc:
         close = getattr(llm_provider, "aclose", None)
@@ -562,8 +574,42 @@ def api_health(request: Request) -> ApiHealthResponse:
     )
 
 
+def validate_startup_idea_input(payload: StartupIdeaInput) -> StartupIdeaInput:
+    """Validate StartupIdeaInput semantics BEFORE constructing LLM or search providers."""
+    validation = validate_submission(payload.idea, payload.target_geography)
+    if not validation.valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=build_validation_http_error_detail(validation),
+        )
+    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+        return payload.model_copy(update={"target_geography": validation.normalized_geography})
+    return payload
+
+
+def validate_market_analysis_request(
+    payload: MarketAnalysisRequest,
+) -> MarketAnalysisRequest:
+    """Validate MarketAnalysisRequest semantics BEFORE constructing Agent 2 providers."""
+    validation = validate_submission(
+        payload.idea,
+        payload.target_geography,
+        payload.target_customer,
+    )
+    if not validation.valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=build_validation_http_error_detail(validation),
+        )
+    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+        return payload.model_copy(update={"target_geography": validation.normalized_geography})
+    return payload
+
+
 @app.post("/api/v1/ideas", response_model=StartupIdeaResponse, tags=["Ideas"])
-def submit_startup_idea(payload: StartupIdeaInput) -> StartupIdeaResponse:
+def submit_startup_idea(
+    payload: StartupIdeaInput = Depends(validate_startup_idea_input),
+) -> StartupIdeaResponse:
     """Accept and validate a startup idea submission."""
     return StartupIdeaResponse(
         message="Startup idea received successfully",
@@ -574,8 +620,8 @@ def submit_startup_idea(payload: StartupIdeaInput) -> StartupIdeaResponse:
 
 @app.post("/api/v1/ideas/analyze", response_model=IdeaBrief, tags=["Ideas"])
 def analyze_startup_idea_endpoint(
-    payload: StartupIdeaInput,
     response: Response,
+    payload: StartupIdeaInput = Depends(validate_startup_idea_input),
     analyzer: IdeaAnalyzer = Depends(get_idea_analyzer),
 ) -> IdeaBrief:
     """Analyze a submitted startup idea using Gemini (with Groq fallback) and return IdeaBrief."""
@@ -622,12 +668,21 @@ def analyze_startup_idea_endpoint(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The AI analysis response did not match the expected IdeaBrief schema.",
         ) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during /api/v1/ideas/analyze.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "internal_server_error",
+                "message": "An unexpected internal error occurred during idea analysis.",
+            },
+        ) from exc
 
 
 @app.post("/api/v1/ideas/plan-research", response_model=ResearchPlanResponse, tags=["Ideas"])
 def plan_research_endpoint(
-    payload: StartupIdeaInput,
     response: Response,
+    payload: StartupIdeaInput = Depends(validate_startup_idea_input),
     analyzer: IdeaAnalyzer = Depends(get_idea_analyzer),
     planner: QueryPlanner = Depends(get_query_planner),
 ) -> ResearchPlanResponse:
@@ -685,6 +740,15 @@ def plan_research_endpoint(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The AI research planning response did not match the expected schema.",
         ) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during /api/v1/ideas/plan-research.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "internal_server_error",
+                "message": "An unexpected internal error occurred during research planning.",
+            },
+        ) from exc
 
 
 @app.post("/api/v1/ideas/search", response_model=SearchExecutionReport, tags=["Ideas"])
@@ -710,6 +774,15 @@ def execute_research_search_endpoint(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Web search service is currently unavailable. Please try again later.",
         ) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during /api/v1/ideas/search.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": "internal_server_error",
+                "message": "An unexpected internal error occurred during web search.",
+            },
+        ) from exc
 
 
 @app.post("/api/v1/ideas/package-evidence", response_model=EvidencePackage, tags=["Ideas"])
@@ -732,7 +805,7 @@ def package_evidence_endpoint(
 
 @app.post("/api/v1/agent1/run", response_model=Agent1RunResponse, tags=["Agent 1"])
 def run_agent1_endpoint(
-    payload: StartupIdeaInput,
+    payload: StartupIdeaInput = Depends(validate_startup_idea_input),
     runner: Agent1Runner = Depends(get_agent1_runner),
 ) -> Agent1RunResponse:
     """Execute the complete Agent 1 pipeline: Idea Analysis -> Query Planning -> Web Search."""
@@ -853,8 +926,8 @@ def run_agent1_endpoint(
     tags=["Agent 2 — Market Analysis"],
 )
 def run_agent2_market_analysis(
-    payload: MarketAnalysisRequest,
     response: Response,
+    payload: MarketAnalysisRequest = Depends(validate_market_analysis_request),
     agent: MarketAnalysisAgent = Depends(get_market_analysis_agent),
 ) -> MarketAnalysisResponse:
     """Run Agent 2 independently: market research, evidence extraction, and TAM/SAM/SOM sizing."""
@@ -911,6 +984,76 @@ async def acquire_live_run_slot(request: Request) -> AsyncIterator[None]:
             request.app.state.active_live_orchestrations = max(0, current - 1)
 
 
+def validate_evaluation_submission(payload: StartupSubmission) -> StartupSubmission:
+    """Validate submission semantics BEFORE live-run admission, graph construction, or API calls."""
+    validation = validate_submission(
+        payload.idea,
+        payload.target_geography,
+        payload.target_customer,
+    )
+    if not validation.valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=build_validation_http_error_detail(validation),
+        )
+    if validation.normalized_geography and validation.normalized_geography != payload.target_geography:
+        return payload.model_copy(update={"target_geography": validation.normalized_geography})
+    return payload
+
+
+async def acquire_active_run_guard(
+    request: Request,
+    payload: StartupSubmission = Depends(validate_evaluation_submission),
+) -> AsyncIterator[None]:
+    """Prevent concurrent duplicate execution for the same active run_id.
+
+    Releases the run_id unconditionally in `finally` so completed or failed runs
+    can be safely retried while independent run_ids execute concurrently.
+    """
+    active_ids: set[str] | None = getattr(request.app.state, "active_run_ids", None)
+    if active_ids is None:
+        active_ids = set()
+        request.app.state.active_run_ids = active_ids
+    lock = getattr(request.app.state, "live_submission_lock", None)
+
+    acquired_id = False
+    if lock is not None:
+        async with lock:
+            if payload.run_id in active_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "duplicate_active_run_id",
+                        "message": (
+                            "An evaluation with this run_id is already in progress. "
+                            "Wait for it to complete or submit a new run_id."
+                        ),
+                    },
+                )
+            active_ids.add(payload.run_id)
+            acquired_id = True
+    else:
+        if payload.run_id in active_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "duplicate_active_run_id",
+                    "message": (
+                        "An evaluation with this run_id is already in progress. "
+                        "Wait for it to complete or submit a new run_id."
+                    ),
+                },
+            )
+        active_ids.add(payload.run_id)
+        acquired_id = True
+
+    try:
+        yield
+    finally:
+        if acquired_id:
+            active_ids.discard(payload.run_id)
+
+
 @app.post(
     "/api/v1/orchestrator/run",
     response_model=OrchestrationResponse,
@@ -918,7 +1061,8 @@ async def acquire_live_run_slot(request: Request) -> AsyncIterator[None]:
     tags=["Orchestration"],
 )
 async def run_sequential_orchestration(
-    payload: StartupSubmission,
+    payload: StartupSubmission = Depends(validate_evaluation_submission),
+    _run_guard: None = Depends(acquire_active_run_guard),
     _live_slot: None = Depends(acquire_live_run_slot),
     orchestrator: LangGraphAgentOrchestrator | SequentialAgentOrchestrator = Depends(
         get_sequential_agent_orchestrator
@@ -941,6 +1085,31 @@ async def run_sequential_orchestration(
         ) from exc
 
 
+class EvaluationValidationRequest(BaseModel):
+    """Permissive pre-flight validation payload so semantic checks run before length rejection."""
+
+    idea: str | None = None
+    target_geography: str | None = None
+    target_customer: str | None = None
+
+
+@app.post(
+    "/api/v2/evaluations/validate",
+    response_model=SubmissionValidationResult,
+    status_code=status.HTTP_200_OK,
+    tags=["Evaluations (v2)"],
+)
+def validate_evaluation_input_endpoint(
+    payload: EvaluationValidationRequest,
+) -> SubmissionValidationResult:
+    """Deterministic pre-flight input validation (zero live-run slots, zero LLM/Tavily calls)."""
+    return validate_submission(
+        payload.idea,
+        payload.target_geography,
+        payload.target_customer,
+    )
+
+
 @app.post(
     "/api/v2/evaluations",
     response_model=FinalEvaluationResponse,
@@ -948,7 +1117,8 @@ async def run_sequential_orchestration(
     tags=["Evaluations (v2)"],
 )
 async def run_two_phase_evaluation(
-    payload: StartupSubmission,
+    payload: StartupSubmission = Depends(validate_evaluation_submission),
+    _run_guard: None = Depends(acquire_active_run_guard),
     _live_slot: None = Depends(acquire_live_run_slot),
     orchestrator: LangGraphAgentOrchestrator = Depends(
         get_two_phase_evaluation_orchestrator

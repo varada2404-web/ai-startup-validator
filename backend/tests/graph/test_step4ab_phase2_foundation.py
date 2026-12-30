@@ -429,11 +429,11 @@ def test_invalid_malformed_and_mismatched_evidence_references_are_detected():
     with pytest.raises(ValidationError):
         StrategicEvidenceRef(claim_ids=["clm bad id"])
 
-    # Unknown canonical source, unknown claim, unknown origin, and malformed unnamespaced origin.
+    # Unknown canonical source, unknown claim, unknown origin, and unresolved bare origin.
     bad_refs = StrategicEvidenceRef(
         canonical_source_ids=["csrc_does_not_exist"],
         claim_ids=["clm_does_not_exist"],
-        original_source_ids=["SRC001", "agent2:SRC999"],
+        original_source_ids=["SRC999", "agent2:SRC999"],
     )
     issues = validate_evidence_refs(bad_refs, research_input)
     codes = {i.code for i in issues}
@@ -451,6 +451,43 @@ def test_invalid_malformed_and_mismatched_evidence_references_are_detected():
     )
     mismatch_issues = validate_evidence_refs(mismatched_refs, research_input)
     assert any(i.code == "inconsistent_origin_provenance" for i in mismatch_issues)
+
+
+def test_unique_bare_original_source_id_is_normalized_from_registry_owner():
+    bundle = _full_bundle()
+    refs = StrategicEvidenceRef(
+        original_source_ids=["SRC001"],
+        # Claim IDs use their own namespace and are never normalized as source IDs.
+        claim_ids=["SRC001"],
+    )
+
+    issues = validate_evidence_refs(refs, bundle)
+
+    assert refs.original_source_ids == ["agent2:SRC001"]
+    assert refs.claim_ids == ["SRC001"]
+    assert [issue.code for issue in issues] == ["unknown_claim_id"]
+    resolved = resolve_evidence_provenance(refs, bundle)
+    assert [source.canonical_source_id for source in resolved.canonical_sources] == [
+        bundle.canonical_source_id_by_origin["agent2:SRC001"]
+    ]
+
+
+def test_ambiguous_bare_original_source_id_is_not_normalized():
+    bundle = _full_bundle()
+    agent1_source_id = bundle.canonical_source_id_by_origin["agent1:ev_a1_0001"]
+    origin_map = {
+        **bundle.canonical_source_id_by_origin,
+        "agent1:SRC001": agent1_source_id,
+    }
+    ambiguous_bundle = bundle.model_copy(
+        update={"canonical_source_id_by_origin": origin_map}
+    )
+    refs = StrategicEvidenceRef(original_source_ids=["SRC001"])
+
+    issues = validate_evidence_refs(refs, ambiguous_bundle)
+
+    assert refs.original_source_ids == ["SRC001"]
+    assert any(issue.code == "ambiguous_original_source_id" for issue in issues)
 
 
 # ---------------------------------------------------------------------------

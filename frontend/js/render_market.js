@@ -16,6 +16,7 @@ import {
   clearChildren,
   createBadge,
   createExternalLink,
+  createInteractiveClassificationBadge,
   createSourceRefChip,
   el,
   formatGrowthRate,
@@ -592,6 +593,11 @@ function buildAgent2EvidenceCard(item) {
       reliabilityVariant(item.reliability),
     ),
   );
+  if (item.evidence_classification || item.explanation) {
+    badges.append(
+      createInteractiveClassificationBadge(item.evidence_classification, item.explanation),
+    );
+  }
   const formattedScore = formatScore(item.relevance_score);
   if (formattedScore !== null) {
     badges.append(createBadge(`Relevance ${formattedScore}`, "model"));

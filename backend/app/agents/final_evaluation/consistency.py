@@ -22,6 +22,7 @@ from app.agents.market_analysis.schemas import MarketAnalysisResponse, NumericMe
 from app.agents.mvp_recommendation.schemas import MVPRecommendationResponse
 from app.agents.swot_risk._phase2_schemas import SWOTRiskAnalysisResponse
 from app.graph.contracts import AggregatedResearchBundle
+from app.schemas.agent1 import Agent1RunResponse
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
@@ -210,15 +211,25 @@ def _normalize_geography(value: str | None) -> str | None:
     return _GEOGRAPHY_ALIASES.get(cleaned, cleaned)
 
 
-def _geographies_compatible(geo_a: str, geo_b: str) -> bool:
-    if geo_a == geo_b:
+def _geographies_compatible(gtm_geo: str, market_geo: str) -> bool:
+    """Check geographic compatibility without blindly treating Global GTM as country-compatible.
+
+    - Exact match or shared specific region tokens -> compatible.
+    - Market researched globally (`market_geo == 'global'`) + country-specific GTM -> compatible
+      (scoped beachhead launch within global market).
+    - Country-specific market (`market_geo != 'global'`) + Global GTM (`gtm_geo == 'global'`)
+      -> NOT automatically compatible (handled separately for phased-expansion check).
+    """
+    if gtm_geo == market_geo:
         return True
-    if "global" in (geo_a, geo_b):
+    if market_geo == "global":
         return True
-    if geo_a in geo_b or geo_b in geo_a:
+    if gtm_geo == "global":
+        return False
+    if gtm_geo in market_geo or market_geo in gtm_geo:
         return True
-    tokens_a = set(geo_a.split())
-    tokens_b = set(geo_b.split())
+    tokens_a = set(gtm_geo.split())
+    tokens_b = set(market_geo.split())
     return bool(tokens_a & tokens_b)
 
 
@@ -369,6 +380,45 @@ def _check_market_vs_gtm(
         return
 
     performed.append(category)
+    if gtm_geo == "global" and all(m_geo != "global" for m_geo in researched_geos):
+        rationale_text = (
+            f"{entry.market_entry_approach or ''} {entry.entry_rationale or ''}"
+            if entry is not None
+            else ""
+        ).lower()
+        phased_justified = any(
+            m_geo in rationale_text for m_geo in researched_geos
+        ) and any(
+            cue in rationale_text
+            for cue in ("phased", "expand", "expansion", "initial", "first", "beachhead")
+        )
+        if not phased_justified:
+            issues.append(
+                ConsistencyIssue(
+                    issue_id="CONS-MKT-GTM-02",
+                    category=category,
+                    severity="medium",
+                    description=(
+                        f"Market Analysis was scoped to {', '.join(researched_geos_raw)}, "
+                        "whereas GTM Strategy recommends a 'Global' launch without an explicit "
+                        "phased expansion rationale anchored in the researched geography."
+                    ),
+                    agents_involved=("agent2", "gtm_strategy"),
+                    finding_references=_dedupe_tuple(
+                        [f"agent2:target_geography:{g}" for g in researched_geos_raw]
+                        + [f"gtm_strategy:launch_geography:{gtm_geo_raw}"]
+                    ),
+                    evidence_references=_dedupe_tuple(_canonical_ids_from_refs(entry)),
+                    classification="strategic_misalignment",
+                    resolution_status="requires_founder_validation",
+                    uncertainty_explanation=(
+                        "Country-specific market sizing and demand evidence do not automatically "
+                        "justify an immediate global launch without phased expansion criteria."
+                    ),
+                )
+            )
+        return
+
     if not any(_geographies_compatible(gtm_geo, m_geo) for m_geo in researched_geos):
         issues.append(
             ConsistencyIssue(
@@ -736,6 +786,317 @@ def _check_market_vs_pricing(
         )
 
 
+_LOW_COMPETITION_RE = re.compile(
+    r"\b(?:low\s+competition|minimal\s+competition|no\s+direct\s+competitors?|"
+    r"few\s+competitors?|uncontested\s+market|minimal\s+competitive\s+pressure)\b",
+    re.I,
+)
+_COMPETITOR_THREAT_TOKENS: frozenset[str] = frozenset(
+    {
+        "competitor",
+        "competitors",
+        "competition",
+        "competitive",
+        "incumbent",
+        "incumbents",
+        "saturated",
+        "crowded",
+        "switching",
+        "rival",
+        "rivals",
+    }
+)
+_PRICE_MENTION_RE = re.compile(
+    r"(?:(?:USD|INR|EUR|GBP)\s*\d[\d,]*(?:\.\d+)?|[\$€£₹]\s*\d[\d,]*(?:\.\d+)?)",
+    re.I,
+)
+
+
+def _check_market_segments_vs_gtm(
+    market: MarketAnalysisResponse | None,
+    gtm: GTMStrategyResponse | None,
+    issues: list[ConsistencyIssue],
+    performed: list[str],
+    undetermined: list[UndeterminedComparison],
+) -> None:
+    category = "market_segments_vs_gtm"
+    if market is None or gtm is None:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent2", "gtm_strategy"),
+                reason="Market Analysis and/or GTM Strategy output is unavailable.",
+            )
+        )
+        return
+
+    m_segments = list(market.customer_analysis.primary_segments)
+    gtm_segment_raw = (
+        gtm.market_entry_strategy.initial_customer_segment
+        if gtm.market_entry_strategy is not None
+        else None
+    )
+    if not m_segments or not gtm_segment_raw:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent2", "gtm_strategy"),
+                reason="Market primary_segments and/or GTM initial_customer_segment is unavailable.",
+            )
+        )
+        return
+
+    market_tokens: set[str] = set()
+    for seg in m_segments:
+        market_tokens |= _extract_tokens(f"{seg.name} {seg.description}")
+    gtm_tokens = _extract_tokens(gtm_segment_raw)
+    for ch in gtm.acquisition_channels:
+        gtm_tokens |= _extract_tokens(getattr(ch, "target_audience", None))
+
+    if not market_tokens or not gtm_tokens:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent2", "gtm_strategy"),
+                reason="Segment descriptors were too generic for reliable comparison.",
+            )
+        )
+        return
+
+    performed.append(category)
+    if not (market_tokens & gtm_tokens):
+        seg_names = [seg.name for seg in m_segments[:3]]
+        issues.append(
+            ConsistencyIssue(
+                issue_id="CONS-MKT-GTM-SEG-01",
+                category=category,
+                severity="medium",
+                description=(
+                    f"Market Analysis identifies primary customer segment(s) "
+                    f"({', '.join(seg_names)}), whereas GTM Strategy targets "
+                    f"'{gtm_segment_raw}' and channel audiences with no shared segment overlap."
+                ),
+                agents_involved=("agent2", "gtm_strategy"),
+                finding_references=_dedupe_tuple(
+                    [f"agent2:segment:{name}" for name in seg_names]
+                    + [f"gtm_strategy:initial_customer_segment:{gtm_segment_raw}"]
+                ),
+                evidence_references=_dedupe_tuple(
+                    _canonical_ids_from_refs(gtm.market_entry_strategy)
+                ),
+                classification="strategic_misalignment",
+                resolution_status="requires_founder_validation",
+                uncertainty_explanation=(
+                    "GTM channels and beachhead segment should align with researched customer "
+                    "segments or explicitly document why a narrower sub-segment was chosen."
+                ),
+            )
+        )
+
+
+def _check_competitor_vs_swot(
+    competitor: CompetitorReport | None,
+    swot: SWOTRiskAnalysisResponse | None,
+    issues: list[ConsistencyIssue],
+    performed: list[str],
+    undetermined: list[UndeterminedComparison],
+) -> None:
+    category = "competitor_vs_swot"
+    if competitor is None or swot is None:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent3", "swot_risk"),
+                reason="Competitor Analysis and/or SWOT & Risk output is unavailable.",
+            )
+        )
+        return
+
+    direct_competitors = [c for c in competitor.competitors if c.competitor_type == "direct"]
+    if len(direct_competitors) < 3:
+        performed.append(category)
+        return
+
+    performed.append(category)
+    swot_texts = [
+        f"{item.statement} {item.reasoning_basis or ''}"
+        for item in (*swot.strengths, *swot.opportunities, *swot.threats)
+    ] + [f"{r.title} {r.description}" for r in swot.market_risks]
+    combined_swot = " ".join(swot_texts)
+
+    claims_low_competition = _LOW_COMPETITION_RE.search(combined_swot) is not None
+    threat_texts = " ".join(
+        [f"{t.statement}" for t in swot.threats]
+        + [f"{r.title} {r.description}" for r in swot.market_risks]
+    )
+    acknowledges_competition = bool(
+        _extract_tokens(threat_texts) & _COMPETITOR_THREAT_TOKENS
+    )
+
+    if claims_low_competition or (
+        (swot.threats or swot.market_risks) and not acknowledges_competition
+    ):
+        comp_names = [c.name for c in direct_competitors[:4]]
+        detail = (
+            "SWOT explicitly characterizes competitive pressure as low"
+            if claims_low_competition
+            else "SWOT threats and market risks do not explicitly reflect competitive pressure"
+        )
+        issues.append(
+            ConsistencyIssue(
+                issue_id="CONS-COMP-SWOT-01",
+                category=category,
+                severity="high" if claims_low_competition else "medium",
+                description=(
+                    f"Competitor Analysis identified {len(direct_competitors)} direct "
+                    f"competitors ({', '.join(comp_names)}), while {detail}."
+                ),
+                agents_involved=("agent3", "swot_risk"),
+                finding_references=_dedupe_tuple(
+                    [f"agent3:competitor:{name}" for name in comp_names]
+                    + ["swot_risk:threats_and_market_risks"]
+                ),
+                evidence_references=(),
+                classification=(
+                    "direct_contradiction" if claims_low_competition else "potential_conflict"
+                ),
+                resolution_status="requires_founder_validation",
+                uncertainty_explanation=(
+                    "Established direct competitors indicate switching friction and defensive "
+                    "incumbent risk that should be reflected in threat/risk planning."
+                ),
+            )
+        )
+
+
+def _check_agent1_vs_mvp(
+    idea_research: Agent1RunResponse | None,
+    mvp: MVPRecommendationResponse | None,
+    issues: list[ConsistencyIssue],
+    performed: list[str],
+    undetermined: list[UndeterminedComparison],
+) -> None:
+    category = "idea_research_vs_mvp"
+    if idea_research is None or mvp is None:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent1", "mvp_recommendation"),
+                reason="Agent 01 Idea Research and/or MVP Recommendation output is unavailable.",
+            )
+        )
+        return
+
+    ev_pkg = getattr(idea_research, "evidence_package", None)
+    categories = getattr(ev_pkg, "categories", None) or []
+    a1_tokens: set[str] = set()
+    for cat_bundle in categories:
+        items = (
+            getattr(cat_bundle, "evidence_items", None)
+            or getattr(cat_bundle, "items", None)
+            or []
+        )
+        for item in items:
+            a1_tokens |= _extract_tokens(getattr(item, "title", None))
+            a1_tokens |= _extract_tokens(getattr(item, "content_snippet", None))
+
+    must_have = [f for f in mvp.core_features if f.priority == "must_have"]
+    if not a1_tokens or not must_have:
+        performed.append(category)
+        return
+
+    performed.append(category)
+    ungrounded_must_haves = [
+        f.feature_id
+        for f in must_have
+        if not (f.evidence_refs.canonical_source_ids or f.evidence_refs.claim_ids)
+        and not (_extract_tokens(f"{f.name} {f.description}") & a1_tokens)
+    ]
+    if ungrounded_must_haves and len(ungrounded_must_haves) == len(must_have):
+        issues.append(
+            ConsistencyIssue(
+                issue_id="CONS-A1-MVP-01",
+                category=category,
+                severity="low",
+                description=(
+                    f"All must-have MVP features ({', '.join(ungrounded_must_haves)}) lack "
+                    "evidence references and topical overlap with Agent 01's retrieved "
+                    "customer/industry research; treat them as reasoned founder hypotheses."
+                ),
+                agents_involved=("agent1", "mvp_recommendation"),
+                finding_references=_dedupe_tuple(
+                    [f"mvp_recommendation:feature:{fid}" for fid in ungrounded_must_haves]
+                ),
+                evidence_references=(),
+                classification="evidence_gap",
+                resolution_status="requires_founder_validation",
+                uncertainty_explanation=(
+                    "Proposed MVP features may be strategically reasonable but are not yet "
+                    "directly tied to retrieved customer pain-point evidence."
+                ),
+            )
+        )
+
+
+def _check_competitor_pricing_vs_gtm(
+    competitor: CompetitorReport | None,
+    gtm: GTMStrategyResponse | None,
+    issues: list[ConsistencyIssue],
+    performed: list[str],
+    undetermined: list[UndeterminedComparison],
+) -> None:
+    category = "competitor_pricing_vs_gtm"
+    if competitor is None or gtm is None:
+        undetermined.append(
+            UndeterminedComparison(
+                category=category,
+                agents_involved=("agent3", "gtm_strategy"),
+                reason="Competitor Analysis and/or GTM Strategy output is unavailable.",
+            )
+        )
+        return
+
+    comp_price_sources: list[str] = []
+    for src in competitor.sources:
+        if _PRICE_MENTION_RE.search(src.text or ""):
+            comp_price_sources.append(src.source_id)
+    if not comp_price_sources or not gtm.pricing_hypotheses:
+        performed.append(category)
+        return
+
+    performed.append(category)
+    unbenchmarked_ids = [
+        p.pricing_id
+        for p in gtm.pricing_hypotheses
+        if p.pricing_evidence_classification == "proposed_pricing_hypothesis"
+        and not (p.evidence_refs.canonical_source_ids or p.evidence_refs.claim_ids)
+    ]
+    if unbenchmarked_ids:
+        issues.append(
+            ConsistencyIssue(
+                issue_id="CONS-COMP-PRC-01",
+                category=category,
+                severity="low",
+                description=(
+                    f"Competitor Analysis retrieved explicit pricing mentions across "
+                    f"{len(set(comp_price_sources))} source(s), while GTM pricing hypothesis "
+                    f"item(s) ({', '.join(unbenchmarked_ids)}) do not reference pricing benchmarks."
+                ),
+                agents_involved=("agent3", "gtm_strategy"),
+                finding_references=_dedupe_tuple(
+                    [f"gtm_strategy:pricing:{pid}" for pid in unbenchmarked_ids]
+                ),
+                evidence_references=(),
+                classification="unverified_assumption",
+                resolution_status="requires_founder_validation",
+                uncertainty_explanation=(
+                    "Compare proposed pricing tiers directly against observed competitor pricing "
+                    "retrieved in Competitor Analysis before launch."
+                ),
+            )
+        )
+
+
 def detect_cross_agent_consistency(
     *,
     market: MarketAnalysisResponse | None,
@@ -744,6 +1105,7 @@ def detect_cross_agent_consistency(
     mvp: MVPRecommendationResponse | None,
     gtm: GTMStrategyResponse | None,
     bundle: AggregatedResearchBundle | None,
+    idea_research: Agent1RunResponse | None = None,
 ) -> CrossAgentConsistencyAssessment:
     """Run all deterministic, conservative cross-agent comparisons."""
     issues: list[ConsistencyIssue] = []
@@ -752,10 +1114,14 @@ def detect_cross_agent_consistency(
 
     _check_market_vs_competitor(market, competitor, bundle, issues, performed, undetermined)
     _check_market_vs_gtm(market, gtm, issues, performed, undetermined)
+    _check_market_segments_vs_gtm(market, gtm, issues, performed, undetermined)
+    _check_competitor_vs_swot(competitor, swot, issues, performed, undetermined)
+    _check_agent1_vs_mvp(idea_research, mvp, issues, performed, undetermined)
     _check_swot_vs_mvp(swot, mvp, issues, performed, undetermined)
     _check_swot_vs_gtm(swot, gtm, issues, performed, undetermined)
     _check_mvp_vs_gtm(mvp, gtm, issues, performed, undetermined)
     _check_market_vs_pricing(market, gtm, issues, performed, undetermined)
+    _check_competitor_pricing_vs_gtm(competitor, gtm, issues, performed, undetermined)
 
     counts = dict(sorted(Counter(issue.classification for issue in issues).items()))
 

@@ -446,7 +446,7 @@ async def test_concurrency_cap_enforces_exact_max_3_simultaneous_across_6_querie
         search_provider=_BarrierProvider(),  # type: ignore[arg-type]
         max_concurrent_searches=3,
     )
-    report = await agent.run("AI inventory forecasting platform")
+    report = await agent.run("AI inventory forecasting platform", target_geography="India")
 
     assert reached_three.is_set() is True
     assert max_active == 3
@@ -768,8 +768,8 @@ def test_per_run_semaphore_does_not_leak_across_separate_event_loops():
         max_concurrent_searches=3,
     )
     # Run the same agent instance across two completely separate event loops.
-    rep1 = asyncio.run(agent.run("AI tool loop one"))
-    rep2 = asyncio.run(agent.run("AI tool loop two"))
+    rep1 = asyncio.run(agent.run("AI tool loop one", target_geography="India"))
+    rep2 = asyncio.run(agent.run("AI tool loop two", target_geography="India"))
     assert len(rep1.search_queries_used) == 6
     assert len(rep2.search_queries_used) == 6
 
@@ -805,7 +805,7 @@ async def test_controlled_delay_overlap_comparison_concurrency_1_vs_3():
     await CompetitorDiscoveryAgent(
         search_provider=seq_provider,  # type: ignore[arg-type]
         max_concurrent_searches=1,
-    ).run("AI inventory forecasting platform")
+    ).run("AI inventory forecasting platform", target_geography="India")
     seq_elapsed = time.monotonic() - t0
 
     conc_provider = _TimedFakeProvider()
@@ -813,7 +813,7 @@ async def test_controlled_delay_overlap_comparison_concurrency_1_vs_3():
     await CompetitorDiscoveryAgent(
         search_provider=conc_provider,  # type: ignore[arg-type]
         max_concurrent_searches=3,
-    ).run("AI inventory forecasting platform")
+    ).run("AI inventory forecasting platform", target_geography="India")
     conc_elapsed = time.monotonic() - t1
 
     # Deterministic overlap invariant (independent of host jitter):

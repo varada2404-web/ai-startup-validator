@@ -14,10 +14,11 @@ import os
 from datetime import datetime
 from typing import Any
 
-from dotenv import load_dotenv
 from tavily import TavilyClient
 
-load_dotenv()
+from app.config.settings import load_backend_env
+
+load_backend_env(override=True)
 
 
 def _current_year() -> str:
