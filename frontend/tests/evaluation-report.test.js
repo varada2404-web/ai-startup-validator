@@ -15,6 +15,7 @@ class ReportNode {
   }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = [...nodes]; this._text = ""; }
+  get childElementCount() { return this.children.length; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(type, callback) {
     const list = this.listeners.get(type) || [];
@@ -94,6 +95,76 @@ test("full v2 response renders metadata plus the ten report sections and preserv
   assert.match(mode.textContent, /Demo Preview/);
   assert.equal(nav.children.length, 1);
   assert.equal(nav.children[0].children.length, 11);
+
+  renderFinalEvaluationReport(makeResponse(), {
+    mode: "DEMO", preservedNotice: "Previous run preserved.", metaContainer: meta,
+    preservedBanner: preserved, modeCallout: mode, navWrap: nav, root,
+  });
+  assert.equal(root.children.length, 10, "rerender replaces report sections rather than appending duplicate sections");
+  assert.equal(nodesWithId(root, "eval-source-canonical-1").length, 1);
+  assert.equal(nodesWithId(root, "eval-source-canonical-2").length, 1);
+  assert.equal(nodesWithId(root, "eval-claim-claim-1").length, 1);
+  assert.equal(nodesWithId(root, "eval-claim-claim-2").length, 1);
+  const links = [];
+  const collectLinks = (node) => {
+    if (node.tagName === "a") links.push(node);
+    for (const child of node.children || []) collectLinks(child);
+  };
+  collectLinks(root);
+  assert.ok(links.some((link) => link.href === "https://research.example/reports/market?year=2026#summary"));
+  assert.ok(links.some((link) => link.href === "https://stats.example/clinic-counts"));
+  assert.ok(links.some((link) => link.href === "#eval-source-canonical-1"), "canonical and mapped original IDs navigate to the source card");
+  assert.ok(links.some((link) => link.href === "#eval-source-canonical-2"), "second original ID maps to the second source card");
+  assert.ok(links.some((link) => link.href === "#eval-claim-claim-1"), "claim IDs navigate to canonical claim cards");
+  assert.ok(links.some((link) => link.href === "#eval-claim-claim-2"));
+  assert.match(root.textContent, /One attributed source supports the finding/);
+  assert.match(root.textContent, /Qualitative Evidence Confidence Summary/);
+  assert.match(root.textContent, /agent2:market-1/);
+  assert.match(root.textContent, /Queries: clinic scheduling/);
+  assert.match(root.textContent, /24/);
+  assert.match(root.textContent, /million/);
+  assert.match(root.textContent, /The report identifies 120 clinics\./);
+  const numericTable = flatten(root).find((node) => node.tagName === "table" && node.textContent.includes("Raw Excerpt"));
+  assert.ok(numericTable, "numeric facts table is rendered");
+  const numericRows = flatten(numericTable).filter((node) => node.tagName === "tr" && node.children.some((child) => child.tagName === "td"));
+  assert.equal(numericRows.length, 2);
+  const firstFactCells = numericRows[0].children;
+  const secondFactCells = numericRows[1].children;
+  assert.ok(flatten(firstFactCells[5]).some((node) => node.href === "#eval-source-canonical-1"));
+  assert.match(firstFactCells[6].textContent, /Market size reported as USD 24 million/);
+  assert.ok(flatten(secondFactCells[5]).some((node) => node.href === "#eval-source-canonical-2"));
+  assert.ok(flatten(secondFactCells[5]).some((node) => node.href === "#eval-claim-claim-2"));
+  assert.match(secondFactCells[6].textContent, /The report identifies 120 clinics/);
+});
+
+test("missing evidence objects render unavailable source and claim references without dangling links", () => {
+  globalThis.document = {
+    createElement: (tag) => new ReportNode(tag),
+    createTextNode: (text) => ({ textContent: String(text), children: [] }),
+    querySelector: () => null,
+  };
+  const response = makeResponse();
+  response.evidence_and_confidence.canonical_sources = [];
+  response.evidence_and_confidence.canonical_claims = [];
+  response.evidence_and_confidence.original_source_id_mappings = {};
+  const root = new ReportNode("main");
+
+  renderFinalEvaluationReport(response, { root, navWrap: new ReportNode("nav") });
+
+  const unavailable = [];
+  const links = [];
+  const collect = (node) => {
+    if (node.tagName === "a") links.push(node.href);
+    if (node.className === "source-ref-unavailable") unavailable.push(node.textContent);
+    for (const child of node.children || []) collect(child);
+  };
+  collect(root);
+  assert.ok(unavailable.includes("Unavailable evidence reference: canonical-1"));
+  assert.ok(unavailable.includes("Unavailable evidence reference: agent2:market-1"));
+  assert.ok(unavailable.includes("Unavailable evidence reference: claim-1"));
+  assert.ok(unavailable.includes("Unavailable evidence reference: canonical-2"));
+  assert.ok(unavailable.includes("Unavailable evidence reference: claim-2"));
+  assert.equal(links.some((href) => href.startsWith("#eval-source-") || href.startsWith("#eval-claim-")), false);
 });
 
 test("diagnostics formats multiple agent errors and preserves record telemetry and composer errors", () => {
