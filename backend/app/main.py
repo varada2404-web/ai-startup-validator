@@ -1325,6 +1325,7 @@ def create_app(db_path: Path | None = None, config=None) -> FastAPI:
     from fastapi.routing import APIRoute
     from starlette.routing import Mount
 
+    from app.api.report import router as report_generator_router
     from app.staging_main import create_app as create_staging_app
 
     combined = create_staging_app(db_path=db_path, config=config)
@@ -1361,6 +1362,7 @@ def create_app(db_path: Path | None = None, config=None) -> FastAPI:
     )
     before_count = len(combined.router.routes)
     combined.include_router(APIRouter(routes=feature_routes))
+    combined.include_router(report_generator_router)
     added_routes = combined.router.routes[before_count:]
     del combined.router.routes[before_count:]
     for offset, route in enumerate(added_routes):

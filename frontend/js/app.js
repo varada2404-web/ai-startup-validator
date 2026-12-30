@@ -7,7 +7,7 @@ import {
   checkHealth,
   runTwoPhaseEvaluation,
   validateEvaluationInput,
-} from "./api.js";
+} from "./api.js?v=3";
 import { API_CONFIGURATION_ERROR, MAX_GEOGRAPHY_LENGTH, MAX_IDEA_LENGTH, MAX_TARGET_CUSTOMER_LENGTH } from "./config.js";
 import { renderAdvisorSection } from "./advisor.js";
 import { clearChildren } from "./dom.js";

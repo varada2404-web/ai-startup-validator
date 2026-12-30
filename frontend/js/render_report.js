@@ -41,7 +41,11 @@ import {
   renderSwotRiskSection,
 } from "./render_strategy.js";
 import { renderAdvisorSection } from "./advisor.js";
-import { exportEvaluationPdfReport, renderExportReportSection } from "./render_pdf_report.js";
+import {
+  closeExecutiveReportModal,
+  openExecutiveReportModal,
+  renderExportReportSection,
+} from "./render_pdf_report.js";
 import {
   closeEvidenceDrawer,
   createEvidenceCatalog,
@@ -59,7 +63,7 @@ const NAV_TABS = Object.freeze([
   ["mvp", "MVP Roadmap"],
   ["gtm", "Go-to-Market"],
   ["advisor", "AI Advisor"],
-  ["export", "Export Report"],
+  ["export", "Executive Report"],
   ["evidence", "Evidence Library"],
   ["consistency", "Consistency"],
   ["diagnostics", "Diagnostics"],
@@ -1049,6 +1053,7 @@ export function renderFinalEvaluationReport(
     if (evCard && evCard.hidden) selectSection("evidence");
   };
   closeEvidenceDrawer();
+  closeExecutiveReportModal();
   const evidenceOptions = createEvidenceResolvers(response.evidence_and_confidence, {
     onJumpToEvidence: jumpToEvidence,
   });
@@ -1101,10 +1106,26 @@ export function renderFinalEvaluationReport(
   const advisorCard = advisorHandle.card;
   exportHandle = renderExportReportSection(response, {
     getAdvisorSnapshot: () => advisorHandle?.getSnapshot?.() || null,
+    onJumpToEvidence: jumpToEvidence,
   });
   const exportCard = exportHandle.card;
   syncTopbarExportButton(() => {
-    exportEvaluationPdfReport(response, advisorHandle?.getSnapshot?.() || null);
+    const btn = typeof document !== "undefined" ? document.querySelector("#topbar-export-pdf-button") : null;
+    const labelEl = btn ? btn.querySelector(".pc-topbar-export-label") : null;
+    openExecutiveReportModal(response, {
+      getAdvisorSnapshot: () => advisorHandle?.getSnapshot?.() || null,
+      onJumpToEvidence: jumpToEvidence,
+      cachedReport: exportHandle?.getLatestReport?.() || null,
+      onReportGenerated: (report) => exportHandle?.setLatestReport?.(report),
+      onLoadingChange: (loading) => {
+        if (!btn) return;
+        btn.disabled = loading;
+        btn.classList.toggle("is-loading", loading);
+        if (labelEl) {
+          labelEl.textContent = loading ? "Preparing your executive report…" : "Export PDF";
+        }
+      },
+    });
   });
   const consistencyCard = renderCrossAgentConsistencySection(response.cross_agent_consistency, {
     onJumpToEvidence: jumpToEvidence,

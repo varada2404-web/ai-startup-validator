@@ -105,6 +105,15 @@ def create_app(
     app.add_exception_handler(HTTPException, http_error_handler)
     app.include_router(router)
     app.include_router(legacy_search_router)
+
+    @app.middleware("http")
+    async def no_cache_frontend_assets(request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.startswith(("/js/", "/css/")):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
     frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
     return app
