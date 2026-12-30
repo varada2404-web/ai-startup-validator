@@ -1246,9 +1246,15 @@ class TestGTMStrategyAgentExecution:
         service = MagicMock()
         service.agenerate_structured = AsyncMock(return_value=SimpleNamespace(
             data=GTMStrategyLLMOutput.model_validate(_valid_llm_payload(research_input)),
-            metadata=SimpleNamespace(provider="groq", model="llama-3.3-70b",
-                fallback_used=True, attempted_providers=["gemini", "groq"],
-                fallback_reason="invalid_output"),
+            metadata=SimpleNamespace(
+                provider="groq",
+                model="llama-3.3-70b",
+                fallback_used=True,
+                attempted_providers=["gemini", "groq"],
+                fallback_reason="invalid_output",
+                attempt_details=(),
+                structured_output_diagnostics=None,
+            ),
         ))
         service.generate_structured.side_effect = AssertionError("sync router was called")
         response = await GTMStrategyAgent(mode="live", llm_service=service).arun(research_input)

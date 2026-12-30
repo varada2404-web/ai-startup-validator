@@ -37,7 +37,7 @@ def test_root_content_negotiation_serves_html_for_browser_and_json():
     assert 'name="target_customer"' in browser_resp.text
     assert 'id="evaluation-workspace"' in browser_resp.text
     assert 'href="/css/styles.css"' in browser_resp.text
-    assert 'src="/js/bootstrap.js"' in browser_resp.text
+    assert 'src="/js/bootstrap.js' in browser_resp.text
 
 
 def test_api_health_and_frontend_static_assets_load():

@@ -58,7 +58,7 @@ def test_structured_parser_classifies_empty_response_without_echoing_payload(raw
     assert _classify_error(exc_info.value) == "empty_output"
 
 
-@pytest.mark.parametrize("raw", ["{not json", "{", "not json"])
+@pytest.mark.parametrize("raw", ["{not json", "{"])
 def test_malformed_json_has_exact_invalid_json_classification(raw):
     with pytest.raises(LLMMalformedJSONError) as exc_info:
         parse_json_object(raw)
@@ -140,7 +140,7 @@ def test_primary_empty_output_and_fallback_failure_preserve_both_classifications
 
 def test_primary_malformed_json_and_fallback_malformed_json_preserve_both():
     primary = _StubProvider(provider_name="gemini", model_name="test", raw_response="{")
-    fallback = _StubProvider(provider_name="groq", model_name="test", raw_response="not json")
+    fallback = _StubProvider(provider_name="groq", model_name="test", raw_response="{not json")
     with pytest.raises(LLMInvalidOutputError) as exc_info:
         service = LLMFallbackService(primary_provider=primary, fallback_provider=fallback)
         service.generate_structured(

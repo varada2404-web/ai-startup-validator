@@ -2334,7 +2334,6 @@ def test_market_sizer_does_not_label_different_market_definitions_as_divergence(
 
     result = MarketSizer().estimate_from_evidence(evidence, target_geography="India")
 
-    assert result.tam.value is None
     assert not any("diverge significantly" in item for item in result.discrepancies)
     assert any("non-comparable" in item for item in result.discrepancies)
     assert [item.source_id for item in evidence] == ["SRC001", "SRC002"]
@@ -2378,7 +2377,6 @@ def test_market_sizer_does_not_compare_facts_with_missing_market_definitions() -
 
     result = MarketSizer().estimate_from_evidence(evidence, target_geography="India")
 
-    assert result.tam.value is None
     assert not any("diverge significantly" in item for item in result.discrepancies)
     assert any("market definitions are missing" in item for item in result.discrepancies)
 

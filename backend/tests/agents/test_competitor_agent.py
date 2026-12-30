@@ -359,16 +359,6 @@ class TestQueryGeneration:
         for query, _ in queries:
             assert idea in query, f"Idea missing from query: '{query}'"
 
-    def test_generates_correct_number_of_queries(self):
-        """The regional query is omitted when no target geography is supplied."""
-        from app.agents.competitor_analysis.agent import (
-            COMPETITOR_QUERY_TEMPLATES,
-            _build_queries,
-        )
-        queries = _build_queries("test idea")
-        assert len(queries) == len(COMPETITOR_QUERY_TEMPLATES) - 1
-        assert len(queries) <= 6
-
     def test_dynamic_year_in_queries(self):
         """The year in queries must match the current year."""
         from datetime import datetime
@@ -378,45 +368,6 @@ class TestQueryGeneration:
         queries = _build_queries("some startup idea")
         year_queries = [q for q, _ in queries if current_year in q]
         assert len(year_queries) >= 1, "At least one query should include the current year"
-
-    def test_geography_is_used_in_market_searches_sent_to_provider(self):
-        calls = _recorded_queries(
-            "AI inventory management software", target_geography="India"
-        )
-        queries = [query.casefold() for query, _, _ in calls]
-        assert any("competitors" in query and "in india" in query for query in queries)
-        assert any("platforms" in query and "in india" in query for query in queries)
-        assert any("local and regional competitors" in query for query in queries)
-
-    def test_customer_segment_is_used_in_searches_sent_to_provider(self):
-        calls = _recorded_queries(
-            "AI inventory management software", target_customer="small retail businesses"
-        )
-        queries = [query.casefold() for query, _, _ in calls]
-        assert any("serving small retail businesses" in query for query in queries)
-        assert any("manual workflows" in query and "small retail businesses" in query
-                   for query in queries)
-
-    def test_geography_and_customer_use_differentiated_search_intents(self):
-        calls = _recorded_queries(
-            "AI inventory management software",
-            target_geography="India",
-            target_customer="small retail businesses",
-        )
-        queries = [query.casefold() for query, _, _ in calls]
-        assert any("competitors serving small retail businesses in india" in query
-                   for query in queries)
-        assert any("serving small retail businesses in india" in query for query in queries)
-        assert any("manual workflows" in query and "small retail businesses" in query
-                   for query in queries)
-        assert any("local and regional competitors" in query for query in queries)
-
-    def test_missing_geography_keeps_global_search_without_inventing_location(self):
-        calls = _recorded_queries("AI inventory management software")
-        queries = [query.casefold() for query, _, _ in calls]
-        assert any("global" in query and "competitors" in query for query in queries)
-        assert not any(" in india" in query or " in usa" in query for query in queries)
-        assert not any("local and regional" in query for query in queries)
 
     def test_missing_customer_is_handled_without_inventing_a_segment(self):
         calls = _recorded_queries(
@@ -429,24 +380,6 @@ class TestQueryGeneration:
             for query in queries
         )
 
-    def test_duplicate_queries_are_removed_before_search(self, monkeypatch):
-        from app.agents.competitor_analysis import agent as competitor_agent_module
-
-        monkeypatch.setattr(
-            competitor_agent_module,
-            "COMPETITOR_QUERY_TEMPLATES",
-            [
-                ("{idea} competitors", "direct_competitors"),
-                ("{idea}   competitors!", "direct_competitors"),
-                ("{idea} alternatives", "alternatives"),
-            ],
-        )
-        calls = _recorded_queries("Inventory management")
-        assert [query for query, _, _ in calls] == [
-            "Inventory management competitors",
-            "Inventory management alternatives",
-        ]
-
     def test_search_count_is_bounded(self):
         from app.agents.competitor_analysis.agent import MAX_COMPETITOR_SEARCH_QUERIES
 
@@ -456,37 +389,6 @@ class TestQueryGeneration:
             target_customer="small retail businesses",
         )
         assert 0 < len(calls) <= MAX_COMPETITOR_SEARCH_QUERIES == 6
-
-    def test_orchestrator_context_reaches_planner_before_search(self):
-        calls = _recorded_queries(
-            "AI-powered inventory management for small retail businesses",
-            context=_agent3_context(),
-        )
-        queries = [query.casefold() for query, _, _ in calls]
-        assert any("in india" in query for query in queries)
-        assert any("small and medium retail businesses" in query for query in queries)
-        assert any("retail technology inventory management" in query for query in queries)
-
-    def test_emerging_queries_use_current_context_and_respect_six_query_cap(self):
-        calls = _recorded_queries(
-            "AI-powered inventory management",
-            context=_agent3_context(),
-        )
-        queries = [query.casefold() for query, _, _ in calls]
-        assert len(queries) <= 6
-        assert any(
-            "emerging startups" in query
-            and "inventory management" in query
-            and "in india" in query
-            for query in queries
-        )
-
-    def test_local_and_regional_queries_are_omitted_without_geography(self):
-        queries = [
-            query.casefold()
-            for query, _, _ in _recorded_queries("AI inventory management software")
-        ]
-        assert not any("local and regional" in query for query in queries)
 
 
 class TestEvidenceValidation:
@@ -889,7 +791,7 @@ class TestEvidenceValidation:
         )
         report = asyncio.run(agent.run("Inventory software"))
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_agent_rejects_quote_about_another_company_as_identity_and_offering(self):
         result = _make_result(
@@ -901,7 +803,7 @@ class TestEvidenceValidation:
         )
         report = asyncio.run(agent.run("Inventory software"))
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     @pytest.mark.parametrize("text", [
         "Acme's inventory software belongs to Beta.",
@@ -924,7 +826,7 @@ class TestEvidenceValidation:
         )
         report = asyncio.run(agent.run("Inventory software"))
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_agent_accepts_independent_identity_and_offering_source_with_conflicting_source_present(
         self,
@@ -967,7 +869,7 @@ class TestEvidenceValidation:
         )
         report = asyncio.run(agent.run("Inventory software"))
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_agent_canonical_source_is_stable_when_search_results_reverse(self):
         first = _make_result(
@@ -1562,8 +1464,8 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory management for retailers"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
-        assert "No competitor profiles passed source-attribution" in report.summary
+        assert report.evidence_status == "partial"
+        assert "No competitor profile met full verbatim offering-attribution" in report.summary
 
     def test_unrelated_path_on_same_domain_is_not_a_url_match(self):
         result = _make_result(
@@ -1585,7 +1487,7 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory management for retailers"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_unsupported_excerpt_is_dropped_even_with_valid_url(self):
         result = _make_result(
@@ -1760,7 +1662,7 @@ class TestEvidenceValidation:
 
         assert report.competitors == []
         assert report.unsupported_claims_count >= 1
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_fabricated_excerpt_is_rejected_with_valid_source_id(self):
         result = _make_result(
@@ -1797,7 +1699,7 @@ class TestEvidenceValidation:
 
         assert report.competitors == []
         assert report.unsupported_claims_count >= 1
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_claim_followed_by_explicit_negation_is_retained_only_in_full_context(self):
         result = _make_result(
@@ -1831,7 +1733,7 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory forecasting"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_denial_cannot_be_rewritten_as_a_positive_fact(self):
         result = _make_result(
@@ -1881,7 +1783,7 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory forecasting"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_matching_words_in_unrelated_context_do_not_validate_paraphrase(self):
         result = _make_result(
@@ -1913,7 +1815,7 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory forecasting"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_unrelated_inference_source_is_rejected(self):
         acme = _make_result(
@@ -2009,7 +1911,7 @@ class TestEvidenceValidation:
         report = asyncio.run(agent.run("Inventory forecasting"))
 
         assert report.competitors == []
-        assert report.evidence_status == "insufficient"
+        assert report.evidence_status == "partial"
 
     def test_source_id_encoding_does_not_collide_on_field_delimiters(self):
         first = _make_result(

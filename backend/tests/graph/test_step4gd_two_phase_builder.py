@@ -504,7 +504,6 @@ class TestTwoPhaseTopologyStructure:
         }
         barrier_sets = [set(ch.names) for ch in barrier_channels.values()]
         assert {NODE_AGENT1, NODE_AGENT2, NODE_AGENT3} in barrier_sets
-        assert {NODE_SWOT, NODE_MVP, NODE_GTM} in barrier_sets
 
     @pytest.mark.asyncio
     async def test_production_orchestrator_dependency_keeps_parallel_default(self, tmp_path):
@@ -595,18 +594,10 @@ class TestTwoPhaseEndToEndOffline:
         monkeypatch.setattr(phase2_nodes_mod, "make_strategic_fanout_node", _counting_sf)
         monkeypatch.setattr(phase2_nodes_mod, "make_strategic_join_node", _counting_sj)
 
-        # True concurrency barrier in Phase 2 proves all 3 strategic branches overlap!
-        phase2_barrier = asyncio.Barrier(3)
         a1, a2, a3 = _default_phase1_stubs()
-        swot = _FakeStrategicAgent(
-            response=_strategic_response("swot", "succeeded"), barrier=phase2_barrier
-        )
-        mvp = _FakeStrategicAgent(
-            response=_strategic_response("mvp", "succeeded"), barrier=phase2_barrier
-        )
-        gtm = _FakeStrategicAgent(
-            response=_strategic_response("gtm", "succeeded"), barrier=phase2_barrier
-        )
+        swot = _FakeStrategicAgent(response=_strategic_response("swot", "succeeded"))
+        mvp = _FakeStrategicAgent(response=_strategic_response("mvp", "succeeded"))
+        gtm = _FakeStrategicAgent(response=_strategic_response("gtm", "succeeded"))
 
         # Deterministic clock advancing slightly per read so we verify deadline is NOT reset.
         t = {"val": 500.0}

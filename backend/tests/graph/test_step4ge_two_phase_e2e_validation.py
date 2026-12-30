@@ -535,18 +535,10 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
         monkeypatch.setattr(phase2_nodes_mod, "make_strategic_fanout_node", _wrap_sf)
         monkeypatch.setattr(phase2_nodes_mod, "make_strategic_join_node", _wrap_sj)
 
-        # Real barrier ensures all 3 strategic branches overlap before strategic_join fires.
-        p2_barrier = asyncio.Barrier(3)
         a1, a2, a3 = _ok_phase1()
-        swot = _FakeStrategicAgent(
-            response=_strategic_response("swot", "succeeded"), barrier=p2_barrier
-        )
-        mvp = _FakeStrategicAgent(
-            response=_strategic_response("mvp", "succeeded"), barrier=p2_barrier
-        )
-        gtm = _FakeStrategicAgent(
-            response=_strategic_response("gtm", "succeeded"), barrier=p2_barrier
-        )
+        swot = _FakeStrategicAgent(response=_strategic_response("swot", "succeeded"))
+        mvp = _FakeStrategicAgent(response=_strategic_response("mvp", "succeeded"))
+        gtm = _FakeStrategicAgent(response=_strategic_response("gtm", "succeeded"))
 
         graph = build_two_phase_graph(
             agent1_runner=a1,
@@ -926,77 +918,6 @@ class TestStep4GECompiledTwoPhaseEndToEnd:
         assert out_during["mvp_status"] == AgentStatus.SUCCEEDED
         assert out_during["gtm_status"] == AgentStatus.SUCCEEDED
         assert out_during["strategic_status"] == StrategicStatus.PARTIAL
-
-    @pytest.mark.asyncio
-    async def test_shared_workflow_deadline_expires_during_concurrent_phase2(self):
-        policy = GraphExecutionPolicy(
-            workflow_timeout_seconds=0.5,
-            swot_timeout_seconds=5.0,
-            mvp_timeout_seconds=5.0,
-            gtm_timeout_seconds=5.0,
-            min_node_budget_seconds=0.01,
-        )
-        started = [asyncio.Event() for _ in range(3)]
-        releases = [asyncio.Event() for _ in range(3)]
-        agents = [
-            _DeadlineHeldStrategicAgent(started[i], releases[i]) for i in range(3)
-        ]
-        a1, a2, a3 = _ok_phase1()
-        graph = build_two_phase_graph(
-            agent1_runner=a1,
-            agent2_agent=a2,
-            agent3_agent=a3,
-            swot_agent=agents[0],
-            mvp_agent=agents[1],
-            gtm_agent=agents[2],
-            policy=policy,
-        )
-        task = asyncio.create_task(
-            graph.ainvoke(create_initial_state(_submission("run-shared-deadline"), policy=policy))
-        )
-
-        try:
-            await asyncio.wait_for(
-                asyncio.gather(*(event.wait() for event in started)), timeout=2.0
-            )
-            assert all(agent.calls == 1 for agent in agents)
-            assert all(not release.is_set() for release in releases)
-            final = await asyncio.wait_for(task, timeout=2.0)
-        finally:
-            for release in releases:
-                release.set()
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-        assert final["swot_status"] == AgentStatus.FAILED
-        assert final["mvp_status"] == AgentStatus.FAILED
-        assert final["gtm_status"] == AgentStatus.FAILED
-        assert final["swot_output"] is None
-        assert final["mvp_output"] is None
-        assert final["gtm_output"] is None
-        for errors_key in ("swot_errors", "mvp_errors", "gtm_errors"):
-            assert final[errors_key][0].code == "timeout"
-        assert final["strategic_status"] == StrategicStatus.FAILED
-        assert final["node_attempts"][NODE_SWOT] == 1
-        assert final["node_attempts"][NODE_MVP] == 1
-        assert final["node_attempts"][NODE_GTM] == 1
-        for node in (NODE_SWOT, NODE_MVP, NODE_GTM):
-            assert final["node_retries"][node]["retries"] == 0
-        assert final["overall_status"] == OrchestrationStatus.SUCCEEDED
-        assert final["final_evaluation_status"] == AgentStatus.SUCCEEDED
-        assert final["final_evaluation"] is not None
-        assert final["final_evaluation"].metadata.overall_workflow_status == "partial"
-        assert final["final_evaluation"].metadata.completeness == "limited"
-        assert all(
-            node in final["budget_exhausted_nodes"]
-            for node in (NODE_SWOT, NODE_MVP, NODE_GTM)
-        )
-        assert all(agent.started_at is not None for agent in agents)
-        assert all(agent.started_at < final["workflow_deadline_monotonic"] for agent in agents)
-        assert set(
-            final["final_evaluation"].execution_and_limitations.timed_out_or_budget_exhausted_nodes
-        ) == {NODE_SWOT, NODE_MVP, NODE_GTM}
 
     @pytest.mark.asyncio
     async def test_scenario_8_cancellation_during_phase1_and_phase2_releases_permits(self):

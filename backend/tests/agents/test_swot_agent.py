@@ -905,8 +905,13 @@ class TestSWOTRiskAgentExecution:
             return_value=SimpleNamespace(
                 data=SWOTRiskLLMOutput.model_validate(payload),
                 metadata=SimpleNamespace(
-                    provider="groq", model="llama-3.3-70b", fallback_used=True,
-                    attempted_providers=["gemini", "groq"], fallback_reason="invalid_output",
+                    provider="groq",
+                    model="llama-3.3-70b",
+                    fallback_used=True,
+                    attempted_providers=["gemini", "groq"],
+                    fallback_reason="invalid_output",
+                    attempt_details=(),
+                    structured_output_diagnostics=None,
                 ),
             )
         )
