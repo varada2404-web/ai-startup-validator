@@ -68,3 +68,16 @@ Rules:
   no competitors. Do not reconstruct claims from a model-generated summary.
 - Do not rely on upstream context as evidence for competitor facts. Use retrieved results
   for all source_attributed claims and inference bases.
+- Include relevant local, regional, and established category businesses when retrieved
+  sources affirmatively identify them and their offering — do not exclude a valid
+  competitor merely because it is a regional/local business or lacks a dedicated startup
+  profile page.
+- For `gap_analysis`, report gaps ONLY when grounded in retrieved sources across concrete
+  dimensions such as geographic coverage, pricing/affordability, customer segments, service
+  availability, delivery/turnaround time, digital experience, specialized services, or
+  trust/quality assurance. Clearly distinguish:
+  (a) observed competitor weaknesses (`claim_type: "source_attributed"` verbatim excerpt),
+  (b) market-level unmet needs (`claim_type: "source_attributed"` verbatim excerpt), and
+  (c) potential opportunities requiring validation (`claim_type: "inference"`, prefixed
+      with `Analytical inference:` and backed by exact cited `source_excerpts` and a clear
+      `inference_basis`). Do not invent weaknesses merely to produce more gaps.

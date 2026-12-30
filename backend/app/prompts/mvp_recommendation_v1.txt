@@ -20,15 +20,18 @@ EXACT PROVENANCE & EPISTEMIC GROUNDING RULES
   Phase 1 inferences as independently verified facts.
 - Classify every item with one of these five epistemic types:
   1. `evidence_backed`: Directly supported by supplied canonical source snippet(s) or Phase 1
-     `source_attributed` / `extracted_fact` claims. MUST cite valid `canonical_source_ids`
-     and/or `claim_ids`. NEVER cite Phase 1 `inference`, `derived_estimate`, or
-     `analytical_synthesis` claims as `evidence_backed` (even alongside their source ID).
+     `source_attributed` / `extracted_fact` claims (`direct_evidence_eligible: true`). MUST
+     cite valid `canonical_source_ids` and/or `claim_ids`. NEVER use `evidence_backed` when
+     citing claims marked `direct_evidence_eligible: false` (`inference`, `derived_estimate`,
+     `analytical_synthesis`) — use `analytical_inference` or `strategic_recommendation` instead.
   2. `analytical_inference`: Reasoned conclusion derived from supplied research. MUST cite
      valid supporting `canonical_source_ids` and/or `claim_ids` AND provide `reasoning_basis`.
-  3. `strategic_recommendation`: Actionable MVP recommendation (features, scope, experiments,
-     metrics). MUST cite supporting evidence and/or list explicit `supporting_assumptions`.
-     When backed only by assumptions (no evidence IDs), `confidence` MUST NOT be `high` and a
-     clear `uncertainty_note` is mandatory.
+  3. `strategic_recommendation`: Actionable MVP recommendation (features across `must_have`,
+     `should_have`, `could_have`, and `deferred`, plus scope, experiments, and metrics). MUST
+     cite supporting evidence and/or list explicit `supporting_assumptions`. Whenever
+     `evidence_refs` is empty (assumption-backed recommendation), `supporting_assumptions` MUST
+     be non-empty, `uncertainty_note` MUST be non-empty, and `confidence` MUST be `low` or
+     `medium` (never `high`), otherwise the item will be rejected by schema validation.
   4. `assumption_or_hypothesis`: Unvalidated proposition. MUST NOT claim `confidence="high"`,
      and should include a practical `validation_method`.
   5. `insufficient_evidence`: Use when supplied research cannot support a conclusion. MUST
@@ -68,3 +71,44 @@ MVP DESIGN & SCOPING INSTRUCTIONS
 - Reflect `available_research_domains`, `missing_research_domains`, unresolved evidence
   conflicts, and missing geography/customer transparently in `limitations` and
   `missing_information`.
+
+JSON CONTRACT
+- Return one JSON object only, without Markdown fences or prose. Top-level fields are
+  `status`, `summary`, `confidence`, `problem_solution`, `early_adopter_profile`,
+  `core_features`, `mvp_scope`, `validation_experiments`, `success_metrics`, `dependencies`,
+  `assumptions`, `missing_information`, `limitations`, `available_research_domains`, and
+  `missing_research_domains`. The scalar/object fields may be omitted or null when optional;
+  collection fields default to [] and may be empty where research supports no item.
+- `problem_solution` when supplied requires `problem_statement`, `target_user_segment`,
+  `proposed_solution`, and `solution_rationale`; also use `existing_alternatives` (array),
+  `validation_status` (`unvalidated|partially_evidenced`), and optional grounding fields.
+- `early_adopter_profile` requires `segment_name`, `unmet_need`, and `why_target_first`;
+  `user_characteristics` and `adoption_barriers` are arrays. Both objects may include
+  `epistemic_type`, nested `evidence_refs`, `reasoning_basis`, `supporting_assumptions`,
+  validation/gap/uncertainty fields, and confidence.
+- Each `core_features` item requires `feature_id`, `name`, `description`,
+  `user_problem_addressed`, `priority` (`must_have|should_have|could_have|deferred`), and
+  `rationale`. Optional/default fields include necessity (`essential|high|supporting|non_essential`),
+  test importance (`primary|secondary|low`), complexity (`low|medium|high|unknown`),
+  `depends_on_feature_ids`, `technical_or_operational_dependencies`, and grounding fields.
+- `mvp_scope` requires `mvp_objective`; journey, scope, boundaries, dependencies, and
+  non-goals are arrays. `scope_rationale` and grounding fields are optional.
+- Each experiment requires `experiment_id`, `name`, `experiment_type` (one of
+  `customer_interviews|landing_page_test|concierge_mvp|clickable_prototype|pilot_program|
+  controlled_product_test|wizard_of_oz|smoke_test|other`), `hypothesis_tested`,
+  `what_is_tested`, `method`, `success_criteria`, `failure_criteria`, and
+  `primary_metric_name`. `target_audience` may be null/omitted; resources and other list
+  fields default to [].
+- Each metric requires `metric_id`, `name`, `category` (`product_usage|customer_validation|
+  retention|conversion|financial_viability`), `definition`, `why_it_matters`, and
+  `measurement_method`. Related experiment and target are nullable; `target_basis` is
+  `evidence_backed_benchmark|proposed_experimental_threshold|not_set` (default `not_set`).
+- Each dependency requires `dependency_id`, `category` (`technical_infrastructure|
+  third_party_services|data_availability|integrations|operational_resources|
+  regulatory_prerequisites|customer_acquisition_access`), `title`, and `statement`;
+  criticality is `blocking|high|medium|low|unknown` (default `unknown`). Mitigation may be
+  null/omitted; list fields default to [].
+- For every evidence-bearing nested item use `evidence_refs` as an object with
+  `canonical_source_ids`, `claim_ids`, and `original_source_ids` arrays. Keep IDs verbatim;
+  use empty arrays when none. Do not put these ID lists directly on the item. Required strings
+  must be non-empty; IDs are at most 96 characters. Optional strings may be null or omitted.

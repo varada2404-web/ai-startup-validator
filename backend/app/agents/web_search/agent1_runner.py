@@ -9,7 +9,7 @@ from app.agents.web_search.evidence_packager import EvidencePackager
 from app.agents.web_search.idea_analyzer import IdeaAnalyzer
 from app.agents.web_search.query_planner import QueryPlanner
 from app.agents.web_search.search_executor import SearchExecutor
-from app.providers.llm_router import LLMExecutionMetadata
+from app.providers.llm_router import LLMExecutionMetadata, LLMProviderAttemptDetail
 from app.schemas.agent1 import (
     Agent1ExecutionError,
     Agent1ExecutionMetadata,
@@ -109,10 +109,35 @@ class Agent1Runner:
             raise TypeError("startup_input must be a StartupIdeaInput instance.")
 
         # Step 1: Idea Understanding (Gemini primary, Groq automatic fallback)
-        idea_brief, idea_meta = self._run_idea_analysis(startup_input)
+        try:
+            idea_brief, idea_meta = self._run_idea_analysis(startup_input)
+        except Exception as exc:
+            raw_failed = getattr(exc, "attempt_details", None)
+            if isinstance(raw_failed, list):
+                exc.attempt_details = [  # type: ignore[attr-defined]
+                    {**item, "operation": item.get("operation") or "idea_analysis"}
+                    for item in raw_failed
+                    if isinstance(item, dict)
+                ]
+            raise
 
         # Step 2: Research Query Planning (Gemini primary, Groq automatic fallback)
-        research_plan, plan_meta = self._run_query_planning(idea_brief)
+        try:
+            research_plan, plan_meta = self._run_query_planning(idea_brief)
+        except Exception as exc:
+            prior_details = [
+                {**item, "operation": item.get("operation") or "idea_analysis"}
+                for item in (getattr(idea_meta, "attempt_details", None) or [])
+                if isinstance(item, dict)
+            ]
+            failed_details = [
+                {**item, "operation": item.get("operation") or "query_planning"}
+                for item in (getattr(exc, "attempt_details", None) or [])
+                if isinstance(item, dict)
+            ]
+            if prior_details or failed_details:
+                exc.attempt_details = [*prior_details, *failed_details]  # type: ignore[attr-defined]
+            raise
 
         # Step 3: Tavily Web Search Execution (max 3 results/query, deterministic reduction)
         if stop_event is not None and _supports_explicit_kwarg(
@@ -163,6 +188,19 @@ class Agent1Runner:
         else:
             overall_status = Agent1OverallStatus.SUCCESS
 
+        llm_attempt_details: list[LLMProviderAttemptDetail] = []
+        for op_name, meta in (
+            ("idea_analysis", idea_meta),
+            ("query_planning", plan_meta),
+        ):
+            for item in getattr(meta, "attempt_details", None) or []:
+                if isinstance(item, dict):
+                    llm_attempt_details.append(
+                        LLMProviderAttemptDetail.model_validate(
+                            {**item, "operation": item.get("operation") or op_name}
+                        )
+                    )
+
         execution_metadata = Agent1ExecutionMetadata(
             idea_analysis_provider=idea_meta.provider,
             idea_analysis_model=idea_meta.model,
@@ -181,6 +219,7 @@ class Agent1Runner:
             average_metadata_completeness=evidence_package.metadata_quality_summary.average_completeness,
             overall_status=overall_status,
             errors=execution_errors,
+            llm_attempt_details=llm_attempt_details,
         )
 
         return Agent1RunResponse(

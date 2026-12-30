@@ -2,7 +2,8 @@
 
 All utilities in this module are pure, deterministic, and LLM-free:
 - Never call an LLM or external search provider.
-- Never mutate `Phase2ResearchInput`, `AggregatedResearchBundle`, or strategic outputs.
+- Never mutate `Phase2ResearchInput` or `AggregatedResearchBundle`.
+- Normalize uniquely resolvable bare original-source IDs in strategic evidence refs.
 - Enforce referential integrity against `AggregatedResearchBundle`, epistemic
   classification invariants, provenance consistency, and partial/no-evidence
   honesty without applying arbitrary minimum source counts.
@@ -57,7 +58,9 @@ _VALID_EPISTEMIC_TYPES: frozenset[str] = frozenset(
         "insufficient_evidence",
     }
 )
-_ORIGIN_KEY_RE = re.compile(r"^agent[123]:\S+$")
+_ORIGIN_KEY_RE = re.compile(
+    r"^(?:agent[123]|swot_risk|mvp_recommendation|gtm_strategy):\S+$"
+)
 _INTERNAL_WHITESPACE_RE = re.compile(r"\s")
 _LOW_RELIABILITY_LEVELS = frozenset(
     {
@@ -308,15 +311,38 @@ def _index_bundle(
     sources_by_id = {src.canonical_source_id: src for src in bundle.canonical_sources}
     claims_by_id = {claim.claim_id: claim for claim in bundle.claims}
     origin_map = dict(bundle.canonical_source_id_by_origin)
-    if not origin_map:
-        for src in bundle.canonical_sources:
-            for origin in src.origins:
-                origin_map[f"{origin.agent}:{origin.original_source_id}"] = (
-                    src.canonical_source_id
-                )
-            for orig_key in src.original_source_ids:
-                origin_map.setdefault(orig_key, src.canonical_source_id)
+    for src in bundle.canonical_sources:
+        for origin in src.origins:
+            origin_map.setdefault(
+                f"{origin.agent}:{origin.original_source_id}", src.canonical_source_id
+            )
+        for orig_key in src.original_source_ids:
+            origin_map.setdefault(orig_key, src.canonical_source_id)
     return sources_by_id, claims_by_id, origin_map
+
+
+def _resolve_original_source_id(
+    original_id: str,
+    *,
+    sources_by_id: dict[str, CanonicalSourceRecord],
+    origin_map: dict[str, str],
+) -> tuple[str, bool]:
+    """Return a unique registry-owned origin key, or the unchanged ID and ambiguity flag."""
+    if _ORIGIN_KEY_RE.fullmatch(original_id):
+        return original_id, False
+    if ":" in original_id or _is_malformed_id(original_id):
+        return original_id, False
+
+    candidates = sorted(
+        origin_key
+        for origin_key, canonical_id in origin_map.items()
+        if _ORIGIN_KEY_RE.fullmatch(origin_key)
+        and origin_key.rsplit(":", 1)[1] == original_id
+        and canonical_id in sources_by_id
+    )
+    if len(candidates) == 1:
+        return candidates[0], False
+    return original_id, len(candidates) > 1
 
 
 def resolve_evidence_provenance(
@@ -354,7 +380,10 @@ def resolve_evidence_provenance(
 
     unknown_origins: list[str] = []
     for orig in refs.original_source_ids:
-        mapped = origin_map.get(orig)
+        resolved_orig, _ambiguous = _resolve_original_source_id(
+            orig, sources_by_id=sources_by_id, origin_map=origin_map
+        )
+        mapped = origin_map.get(resolved_orig)
         if mapped is None or mapped not in sources_by_id:
             unknown_origins.append(orig)
         elif mapped not in seen_sources:
@@ -385,6 +414,23 @@ def resolve_evidence_provenance(
     )
 
 
+def _clean_id_token(value: object) -> object:
+    """Strip harmless surrounding delimiters (brackets, quotes, backticks, spaces) from an ID."""
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    while len(cleaned) >= 2 and (
+        (cleaned[0] == "[" and cleaned[-1] == "]")
+        or (cleaned[0] == "(" and cleaned[-1] == ")")
+        or (cleaned[0] == '"' and cleaned[-1] == '"')
+        or (cleaned[0] == "'" and cleaned[-1] == "'")
+        or (cleaned[0] == "`" and cleaned[-1] == "`")
+    ):
+        cleaned = cleaned[1:-1].strip()
+    cleaned = cleaned.rstrip(",;.")
+    return cleaned
+
+
 def _is_malformed_id(value: object) -> bool:
     if not isinstance(value, str):
         return True
@@ -400,6 +446,7 @@ def validate_evidence_refs(
     *,
     path: str = "evidence_refs",
     epistemic_type: StrategicEpistemicType | None = None,
+    confidence: str | None = None,
 ) -> list[GroundingValidationIssue]:
     """Validate evidence reference IDs, provenance consistency, and epistemic compatibility."""
     bundle, _ = _extract_bundle_and_readiness(research_input)
@@ -411,6 +458,7 @@ def validate_evidence_refs(
         origin_map=origin_map,
         path=path,
         epistemic_type=epistemic_type,
+        confidence=confidence,
     )
 
 
@@ -422,6 +470,7 @@ def _validate_evidence_refs_indexed(
     origin_map: dict[str, str],
     path: str,
     epistemic_type: str | None,
+    confidence: str | None = None,
 ) -> list[GroundingValidationIssue]:
     issues: list[GroundingValidationIssue] = []
     if not isinstance(refs, StrategicEvidenceRef):
@@ -435,12 +484,86 @@ def _validate_evidence_refs_indexed(
         )
         return issues
 
+    # Normalize harmless surrounding delimiters (e.g. "[csrc_...]" or quotes) without
+    # altering unknown/fabricated IDs.
+    raw_csrc = [_clean_id_token(sid) for sid in refs.canonical_source_ids]
+    raw_claims = [_clean_id_token(cid) for cid in refs.claim_ids]
+    raw_orig = [_clean_id_token(oid) for oid in refs.original_source_ids]
+
+    normalized_csrc: list[str] = []
+    seen_csrc: set[str] = set()
+    normalized_origins: list[str] = []
+    seen_orig: set[str] = set()
+    ambiguous_origins: list[str] = []
+
+    def _add_csrc(sid: str) -> None:
+        if sid not in seen_csrc:
+            seen_csrc.add(sid)
+            normalized_csrc.append(sid)
+
+    def _add_orig(oid: str) -> None:
+        if oid not in seen_orig:
+            seen_orig.add(oid)
+            normalized_origins.append(oid)
+
+    for sid in raw_csrc:
+        if isinstance(sid, str) and sid in sources_by_id:
+            _add_csrc(sid)
+        elif isinstance(sid, str):
+            # If an original source ID (e.g. 'agent2:SRC001' or uniquely resolvable 'SRC001')
+            # was placed in canonical_source_ids, normalize it to its canonical ID.
+            resolved_orig, ambiguous = _resolve_original_source_id(
+                sid, sources_by_id=sources_by_id, origin_map=origin_map
+            )
+            mapped = origin_map.get(resolved_orig) if not ambiguous else None
+            if mapped and mapped in sources_by_id:
+                _add_csrc(mapped)
+                _add_orig(resolved_orig)
+            else:
+                _add_csrc(sid)
+        else:
+            normalized_csrc.append(sid)  # type: ignore[arg-type]
+
+    for original_id in raw_orig:
+        if isinstance(original_id, str) and original_id in sources_by_id:
+            # A valid canonical_source_id placed in original_source_ids is moved cleanly.
+            _add_csrc(original_id)
+            continue
+        if isinstance(original_id, str):
+            resolved_id, ambiguous = _resolve_original_source_id(
+                original_id, sources_by_id=sources_by_id, origin_map=origin_map
+            )
+            _add_orig(resolved_id)
+            if ambiguous:
+                ambiguous_origins.append(original_id)
+        else:
+            normalized_origins.append(original_id)  # type: ignore[arg-type]
+
+    refs.canonical_source_ids = normalized_csrc
+    refs.claim_ids = [cid for cid in raw_claims]  # type: ignore[misc]
+    refs.original_source_ids = normalized_origins
+
+    if ambiguous_origins:
+        issues.append(
+            GroundingValidationIssue(
+                severity="error",
+                code="ambiguous_original_source_id",
+                path=f"{path}.original_source_ids",
+                message=(
+                    "A bare original_source_id maps to multiple agent-owned origins; "
+                    "use the exact namespaced ID."
+                ),
+                invalid_ids=tuple(sorted(set(ambiguous_origins))),
+            )
+        )
+
     malformed_csrc = [sid for sid in refs.canonical_source_ids if _is_malformed_id(sid)]
     malformed_claims = [cid for cid in refs.claim_ids if _is_malformed_id(cid)]
     malformed_orig = [
         oid
         for oid in refs.original_source_ids
-        if _is_malformed_id(oid) or not _ORIGIN_KEY_RE.match(oid)
+        if oid not in ambiguous_origins
+        and (_is_malformed_id(oid) or not _ORIGIN_KEY_RE.fullmatch(oid))
     ]
     if malformed_csrc:
         issues.append(
@@ -534,9 +657,16 @@ def _validate_evidence_refs_indexed(
         )
 
     # Provenance consistency: when both original_source_ids and canonical_source_ids
-    # are supplied, each known original source must map to a cited canonical source.
-    if refs.canonical_source_ids and valid_orig:
-        cited_csrc_set = set(refs.canonical_source_ids)
+    # (or claim_ids pointing to canonical sources) are supplied, each known original
+    # source must map to a cited canonical source.
+    claim_implied_csrc = {
+        sid
+        for cid in refs.claim_ids
+        if cid in claims_by_id
+        for sid in claims_by_id[cid].canonical_source_ids
+    }
+    cited_csrc_set = set(refs.canonical_source_ids) | claim_implied_csrc
+    if cited_csrc_set and valid_orig:
         mismatched_orig = sorted(
             {
                 oid
@@ -558,14 +688,74 @@ def _validate_evidence_refs_indexed(
                 )
             )
 
-    # Epistemic compatibility: prevent upgrading Phase 1 inferences into direct
-    # evidence_backed facts when no canonical source or direct fact/quote is cited.
+    # Epistemic compatibility & source-reliability validation for `evidence_backed` findings.
     if epistemic_type == "evidence_backed":
         valid_csrc = [sid for sid in refs.canonical_source_ids if sid in sources_by_id]
         valid_claims = [claims_by_id[cid] for cid in refs.claim_ids if cid in claims_by_id]
-        if not valid_csrc and valid_claims:
+
+        # A. Source reliability check: UNVERIFIED / CUSTOMER_SIGNAL sources alone must not
+        # establish a high-confidence evidence_backed finding.
+        resolved_source_ids: list[str] = list(valid_csrc)
+        for claim in valid_claims:
+            for sid in claim.canonical_source_ids:
+                if sid in sources_by_id and sid not in resolved_source_ids:
+                    resolved_source_ids.append(sid)
+        rated_sources = [
+            sources_by_id[sid]
+            for sid in resolved_source_ids
+            if sources_by_id[sid].reliability is not None
+        ]
+        if rated_sources and all(
+            src.reliability in _LOW_RELIABILITY_LEVELS for src in rated_sources
+        ):
+            low_ids = tuple(sorted(src.canonical_source_id for src in rated_sources))
+            if confidence == "high":
+                issues.append(
+                    GroundingValidationIssue(
+                        severity="warning",
+                        code="low_reliability_high_confidence",
+                        path=path,
+                        message=(
+                            "evidence_backed finding claims confidence='high' while citing "
+                            "only UNVERIFIED or CUSTOMER_SIGNAL sources; confidence should be "
+                            "treated as low or medium pending stronger corroboration."
+                        ),
+                        invalid_ids=low_ids,
+                    )
+                )
+            else:
+                issues.append(
+                    GroundingValidationIssue(
+                        severity="warning",
+                        code="low_reliability_evidence_backed",
+                        path=path,
+                        message=(
+                            "evidence_backed finding cites only UNVERIFIED or CUSTOMER_SIGNAL "
+                            "sources; treat as contextual signal rather than verified fact."
+                        ),
+                        invalid_ids=low_ids,
+                    )
+                )
+
+        # B. Epistemic upgrade check: evaluate cited Phase 1 inference claims even when
+        # canonical_source_ids are also present so an overlapping/unrelated source ID
+        # cannot silently bypass inference-upgrade protection.
+        if valid_claims:
             claim_types = {c.epistemic_type for c in valid_claims}
-            if claim_types == {"inference"}:
+            inference_claims = [c for c in valid_claims if c.epistemic_type == "inference"]
+            direct_claims = [
+                c
+                for c in valid_claims
+                if c.epistemic_type in {"source_attributed", "extracted_fact"}
+            ]
+            inference_backing_csrcs = {
+                sid for c in inference_claims for sid in c.canonical_source_ids
+            }
+            independent_csrcs = [
+                sid for sid in valid_csrc if sid not in inference_backing_csrcs
+            ]
+
+            if claim_types == {"inference"} and not independent_csrcs:
                 issues.append(
                     GroundingValidationIssue(
                         severity="error",
@@ -573,13 +763,30 @@ def _validate_evidence_refs_indexed(
                         path=path,
                         message=(
                             "An evidence_backed finding cannot rely solely on Phase 1 "
-                            "inference claims without direct source or fact attribution; "
-                            "classify it as analytical_inference instead."
+                            "inference claims (or only their underlying source IDs) without "
+                            "independent direct source or fact attribution; classify it as "
+                            "analytical_inference instead."
                         ),
-                        invalid_ids=tuple(sorted(c.claim_id for c in valid_claims)),
+                        invalid_ids=tuple(sorted(c.claim_id for c in inference_claims)),
                     )
                 )
-            elif claim_types.issubset({"derived_estimate", "analytical_synthesis"}):
+            elif inference_claims and (independent_csrcs or direct_claims):
+                issues.append(
+                    GroundingValidationIssue(
+                        severity="warning",
+                        code="inference_claim_cited_in_evidence_backed",
+                        path=path,
+                        message=(
+                            "evidence_backed finding combines Phase 1 inference claim(s) "
+                            "with additional sources; ensure the inferred portion is not "
+                            "presented as a directly source-attributed fact."
+                        ),
+                        invalid_ids=tuple(sorted(c.claim_id for c in inference_claims)),
+                    )
+                )
+            elif not valid_csrc and claim_types.issubset(
+                {"derived_estimate", "analytical_synthesis"}
+            ):
                 issues.append(
                     GroundingValidationIssue(
                         severity="warning",
@@ -794,7 +1001,6 @@ def _validate_grounded_item(
     if isinstance(refs, StrategicEvidenceRef):
         all_csrc.update(refs.canonical_source_ids)
         all_claims.update(refs.claim_ids)
-        all_orig.update(refs.original_source_ids)
 
     ref_issues = _validate_evidence_refs_indexed(
         refs=refs,
@@ -803,7 +1009,10 @@ def _validate_grounded_item(
         origin_map=origin_map,
         path=f"{path}.evidence_refs",
         epistemic_type=typed_epistemic,
+        confidence=confidence if isinstance(confidence, str) else None,
     )
+    if isinstance(refs, StrategicEvidenceRef):
+        all_orig.update(refs.original_source_ids)
     for issue in ref_issues:
         if issue.code == "unknown_canonical_source_id":
             unknown_csrc.update(issue.invalid_ids)
@@ -1004,7 +1213,6 @@ def validate_strategic_output(
     if isinstance(output.evidence_refs, StrategicEvidenceRef):
         all_csrc.update(output.evidence_refs.canonical_source_ids)
         all_claims.update(output.evidence_refs.claim_ids)
-        all_orig.update(output.evidence_refs.original_source_ids)
     top_ref_issues = _validate_evidence_refs_indexed(
         refs=output.evidence_refs,
         sources_by_id=sources_by_id,
@@ -1013,6 +1221,8 @@ def validate_strategic_output(
         path="evidence_refs",
         epistemic_type=None,
     )
+    if isinstance(output.evidence_refs, StrategicEvidenceRef):
+        all_orig.update(output.evidence_refs.original_source_ids)
     for issue in top_ref_issues:
         if issue.code == "unknown_canonical_source_id":
             unknown_csrc.update(issue.invalid_ids)
@@ -1050,7 +1260,6 @@ def validate_strategic_output(
         rel_refs = assumption.related_evidence_refs
         all_csrc.update(rel_refs.canonical_source_ids)
         all_claims.update(rel_refs.claim_ids)
-        all_orig.update(rel_refs.original_source_ids)
         a_issues = _validate_evidence_refs_indexed(
             refs=rel_refs,
             sources_by_id=sources_by_id,
@@ -1059,6 +1268,7 @@ def validate_strategic_output(
             path=f"assumptions[{idx}].related_evidence_refs",
             epistemic_type="assumption_or_hypothesis",
         )
+        all_orig.update(rel_refs.original_source_ids)
         for issue in a_issues:
             if issue.code == "unknown_canonical_source_id":
                 unknown_csrc.update(issue.invalid_ids)

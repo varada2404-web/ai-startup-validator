@@ -395,9 +395,13 @@ def build_qualitative_confidence(
         )
 
     sufficiency = bundle.evidence_quality_summary.overall_sufficiency
-    if bundle.conflicting_evidence:
+    unresolved_conflict_count = sum(
+        1 for conflict in bundle.conflicting_evidence
+        if conflict.resolution_status == "unresolved"
+    )
+    if unresolved_conflict_count:
         limitations.append(
-            f"{len(bundle.conflicting_evidence)} unresolved evidence conflict(s) exist across "
+            f"{unresolved_conflict_count} unresolved evidence conflict(s) exist across "
             "retrieved research sources."
         )
     if failed_agent_count > 0:

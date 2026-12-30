@@ -7,6 +7,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.diagnostics import ResearchOperationDiagnostic
 from app.schemas.idea import IdeaBrief
 
 MIN_QUERIES_PER_CATEGORY = 2
@@ -252,6 +253,10 @@ class SearchExecutionReport(BaseModel):
     errors: list[SearchQueryError] = Field(
         default_factory=list,
         description="Safe structured error records for any queries that failed.",
+    )
+    query_diagnostics: list[ResearchOperationDiagnostic] = Field(
+        default_factory=list,
+        description="Per-query machine-readable research operation diagnostics.",
     )
 
     @model_validator(mode="after")

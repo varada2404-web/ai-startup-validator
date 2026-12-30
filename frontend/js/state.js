@@ -14,6 +14,27 @@ function characterLength(value) {
   return Array.from(value).length;
 }
 
+const _LETTER_RE = /[A-Za-z]/;
+const _WORD_TOKEN_RE = /[A-Za-z0-9]+(?:[-'][A-Za-z0-9]+)*/g;
+const _BROAD_CUSTOMERS = new Set([
+  "everyone",
+  "everybody",
+  "anyone",
+  "anybody",
+  "all people",
+  "all businesses",
+  "all consumers",
+  "all users",
+  "general public",
+]);
+
+function isObviouslyRepetitive(text) {
+  const tokens = (text.match(_WORD_TOKEN_RE) || []).map((t) => t.toLowerCase());
+  if (tokens.length < 3) return false;
+  const unique = new Set(tokens);
+  return unique.size === 1;
+}
+
 export function validateSubmissionFields({ idea = "", target_geography = "", target_customer = "" } = {}) {
   const fields = {
     idea: typeof idea === "string" ? idea.trim() : "",
@@ -22,12 +43,60 @@ export function validateSubmissionFields({ idea = "", target_geography = "", tar
   };
   const lengths = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, characterLength(value)]));
   const errors = { idea: "", target_geography: "", target_customer: "" };
-  if (lengths.idea < MIN_IDEA_LENGTH) errors.idea = `Enter at least ${MIN_IDEA_LENGTH} characters for your startup idea.`;
-  else if (lengths.idea > MAX_IDEA_LENGTH) errors.idea = `Startup idea must be at most ${MAX_IDEA_LENGTH.toLocaleString()} characters.`;
-  if (lengths.target_geography < MIN_GEOGRAPHY_LENGTH) errors.target_geography = `Enter a target geography of at least ${MIN_GEOGRAPHY_LENGTH} characters.`;
-  else if (lengths.target_geography > MAX_GEOGRAPHY_LENGTH) errors.target_geography = `Target geography must be at most ${MAX_GEOGRAPHY_LENGTH} characters.`;
-  if (lengths.target_customer > MAX_TARGET_CUSTOMER_LENGTH) errors.target_customer = `Target customer must be at most ${MAX_TARGET_CUSTOMER_LENGTH} characters.`;
-  return { valid: Object.values(errors).every((message) => !message), fields, errors };
+  const issues = [];
+
+  if (lengths.idea < MIN_IDEA_LENGTH) {
+    const msg = `Enter at least ${MIN_IDEA_LENGTH} characters for your startup idea.`;
+    errors.idea = msg;
+    issues.push({ valid: false, field: "idea", error_code: "idea_too_short", message: msg, suggestion: null, severity: "BLOCKING" });
+  } else if (lengths.idea > MAX_IDEA_LENGTH) {
+    const msg = `Startup idea must be at most ${MAX_IDEA_LENGTH.toLocaleString()} characters.`;
+    errors.idea = msg;
+    issues.push({ valid: false, field: "idea", error_code: "idea_too_long", message: msg, suggestion: null, severity: "BLOCKING" });
+  } else if (!_LETTER_RE.test(fields.idea)) {
+    const msg = "Startup idea must contain meaningful words, not only numbers or symbols.";
+    errors.idea = msg;
+    issues.push({ valid: false, field: "idea", error_code: "non_descriptive_idea", message: msg, suggestion: "Describe what your product does and who it helps.", severity: "BLOCKING" });
+  } else if (isObviouslyRepetitive(fields.idea)) {
+    const msg = "Startup idea appears to contain repeated placeholder words.";
+    errors.idea = msg;
+    issues.push({ valid: false, field: "idea", error_code: "repetitive_meaningless_idea", message: msg, suggestion: "Explain the problem, product, and target customer.", severity: "BLOCKING" });
+  }
+
+  if (lengths.target_geography < MIN_GEOGRAPHY_LENGTH) {
+    const msg = `Enter a target geography of at least ${MIN_GEOGRAPHY_LENGTH} characters.`;
+    errors.target_geography = msg;
+    issues.push({ valid: false, field: "target_geography", error_code: "geography_too_short", message: msg, suggestion: null, severity: "BLOCKING" });
+  } else if (lengths.target_geography > MAX_GEOGRAPHY_LENGTH) {
+    const msg = `Target geography must be at most ${MAX_GEOGRAPHY_LENGTH} characters.`;
+    errors.target_geography = msg;
+    issues.push({ valid: false, field: "target_geography", error_code: "geography_too_long", message: msg, suggestion: null, severity: "BLOCKING" });
+  } else if (!_LETTER_RE.test(fields.target_geography)) {
+    const msg = "Please enter a valid geographical location or describe your target market area, such as India, Mysuru, Karnataka, or Tier 2 cities across India.";
+    errors.target_geography = msg;
+    issues.push({ valid: false, field: "target_geography", error_code: "invalid_geography", message: msg, suggestion: "For example: India, Mysuru, Surat, Gujarat, or Tier 2 cities across India.", severity: "BLOCKING" });
+  }
+
+  if (lengths.target_customer > MAX_TARGET_CUSTOMER_LENGTH) {
+    const msg = `Target customer must be at most ${MAX_TARGET_CUSTOMER_LENGTH} characters.`;
+    errors.target_customer = msg;
+    issues.push({ valid: false, field: "target_customer", error_code: "target_customer_too_long", message: msg, suggestion: null, severity: "BLOCKING" });
+  } else if (fields.target_customer && !_LETTER_RE.test(fields.target_customer)) {
+    const msg = "Please describe your intended customers, such as students, small business owners, freelancers, or working professionals.";
+    errors.target_customer = msg;
+    issues.push({ valid: false, field: "target_customer", error_code: "invalid_target_customer", message: msg, suggestion: "For example: College students in Tier 2 cities or small business owners.", severity: "BLOCKING" });
+  } else if (fields.target_customer && _BROAD_CUSTOMERS.has(fields.target_customer.toLowerCase())) {
+    issues.push({
+      valid: true,
+      field: "target_customer",
+      error_code: "overly_broad_target_customer",
+      message: `'${fields.target_customer}' is very broad; a narrower initial segment yields sharper analysis.`,
+      suggestion: "Consider specifying an initial beachhead segment, or submit again to proceed.",
+      severity: "WARNING",
+    });
+  }
+
+  return { valid: Object.values(errors).every((message) => !message), fields, errors, issues };
 }
 
 export function normalizeAgentStatus(status, fallback = "waiting") {

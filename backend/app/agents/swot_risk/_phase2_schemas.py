@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.graph.contracts import ResearchDomain
+from app.graph.contracts import ResearchDomain, SupplementalResearchRecord
 from app.graph.grounding import GroundingValidationIssue
 from app.graph.phase2_contracts import (
     EvidenceConfidence,
@@ -28,6 +28,11 @@ from app.graph.phase2_contracts import (
     StrategicRiskItem,
     SWOTRiskOutput,
 )
+from app.providers.llm_router import (
+    LLMProviderAttemptDetail,
+    StructuredOutputDiagnostics,
+)
+from app.schemas.diagnostics import AgentResearchDiagnostics
 
 # Controlled enum for impact — assessed separately from severity and likelihood.
 RiskImpact = Literal["low", "medium", "high", "critical", "unknown"]
@@ -182,6 +187,10 @@ class SWOTExecutionMetadata(BaseModel):
     fallback_used: bool = False
     attempted_providers: list[str] = Field(default_factory=list)
     fallback_reason: str | None = Field(default=None, max_length=120)
+    provider_attempt_details: list[LLMProviderAttemptDetail] = Field(default_factory=list)
+    structured_output_diagnostics: StructuredOutputDiagnostics | None = None
+    research_diagnostics: AgentResearchDiagnostics | None = None
+    supplemental_research: SupplementalResearchRecord | None = None
     short_circuited: bool = False
     short_circuit_reason: str | None = Field(default=None, max_length=120)
     grounding_passed: bool = False

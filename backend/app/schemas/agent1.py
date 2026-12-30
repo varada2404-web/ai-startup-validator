@@ -6,6 +6,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.diagnostics import LLMProviderAttemptDetail
 from app.schemas.evidence import EvidencePackage
 from app.schemas.idea import IdeaBrief
 from app.schemas.research import (
@@ -143,6 +144,13 @@ class Agent1ExecutionMetadata(BaseModel):
     errors: list[Agent1ExecutionError] = Field(
         default_factory=list,
         description="Safe, structured execution errors captured during partial failures.",
+    )
+    llm_attempt_details: list[LLMProviderAttemptDetail] = Field(
+        default_factory=list,
+        description=(
+            "Per-provider LLM attempt and retry telemetry across idea_analysis and "
+            "query_planning operations."
+        ),
     )
 
     @model_validator(mode="after")

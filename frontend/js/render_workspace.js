@@ -8,6 +8,7 @@ import { PHASE1_AGENTS, PHASE2_AGENTS } from "./config.js";
 import {
   clearChildren,
   el,
+  formatErrorMessage,
   statusBadgeVariant,
   statusDisplayLabel,
 } from "./dom.js";
@@ -37,7 +38,7 @@ function summarizeAgentDetail(agentDef, evalState, record) {
       bits.push(`${record.attempts} attempts`);
     }
     if (Array.isArray(record.errors) && record.errors.length > 0) {
-      bits.push(record.errors[0]);
+      bits.push(...record.errors.map(formatErrorMessage));
     } else if (Array.isArray(record.limitations) && record.limitations.length > 0) {
       bits.push(record.limitations[0]);
     }

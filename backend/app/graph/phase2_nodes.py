@@ -54,6 +54,7 @@ from app.graph.nodes import (
     _node_observability_update,
     _resolve_deadline,
     _resolve_submission,
+    _sleep_bounded_by_deadline,
 )
 from app.graph.phase2_contracts import Phase2ResearchInput, StrategicAssumption
 from app.graph.policies import (
@@ -61,6 +62,7 @@ from app.graph.policies import (
     ErrorCategory,
     GraphExecutionPolicy,
     classify_exception,
+    evaluate_retry_eligibility,
     phase2_node_timeout,
     remaining_budget_seconds,
 )
@@ -73,6 +75,11 @@ from app.graph.routing import (
     NODE_SWOT,
 )
 from app.graph.state import OrchestrationGraphState, StrategicStatus
+from app.providers.llm_budget import (
+    current_llm_deadline,
+    reset_current_llm_deadline,
+    set_current_llm_deadline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +306,8 @@ def _make_strategic_agent_node(
     response_cls: type[ResponseT],
     policy: GraphExecutionPolicy | None = None,
     clock: Clock = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    jitter_fn: Callable[[], float] | None = None,
 ) -> GraphNode:
     """Create a parallel-safe Phase 2 node adapter for one strategic agent."""
     active_policy = policy or DEFAULT_EXECUTION_POLICY
@@ -333,14 +342,16 @@ def _make_strategic_agent_node(
         # Read-only workflow deadline check BEFORE readiness short-circuit so an
         # already-expired workflow deadline is reported as timeout/budget exhaustion
         # rather than misclassified as insufficient research evidence.
-        _, deadline, _ = _resolve_deadline(state, active_policy, started)
-        node_timeout = phase2_node_timeout(
-            active_policy,
-            node_name,
-            deadline,
-            now=started,
+        _, workflow_deadline, _ = _resolve_deadline(state, active_policy, started)
+        parent_deadline = current_llm_deadline()
+        deadline = (
+            min(workflow_deadline, parent_deadline)
+            if parent_deadline is not None
+            else workflow_deadline
         )
-        if node_timeout is None:
+        if phase2_node_timeout(
+            active_policy, node_name, deadline, now=started
+        ) is None:
             return {
                 status_key: AgentStatus.FAILED,  # type: ignore[misc]
                 output_key: None,  # type: ignore[misc]
@@ -361,8 +372,12 @@ def _make_strategic_agent_node(
                 ),
             }
 
-        # Insufficient Phase 1 readiness: short-circuit without calling the agent or LLM.
-        if not phase2_input.readiness.can_run_strategic_analysis:
+        # Insufficient Phase 1 readiness: short-circuit without calling the LLM unless
+        # this strategic agent has an independent SharedResearchService attached.
+        if (
+            not phase2_input.readiness.can_run_strategic_analysis
+            and getattr(agent, "_research_service", None) is None
+        ):
             short_resp = _short_circuit_response(
                 response_cls,
                 phase2_input,
@@ -387,63 +402,129 @@ def _make_strategic_agent_node(
                 ),
             }
 
-        # Invoke agent.arun() directly (it already owns run_in_cancellable_thread).
-        # No retries: Phase 2 max_retries is 0 and timed-out sync workers must not retry.
+        # Rebind the same absolute evaluation deadline for direct graph invocations too.
+        # Compiled graph tasks inherit the orchestrator context; this local token is
+        # nested and restores that parent value after the node's async work unwinds.
+        deadline_token = set_current_llm_deadline(deadline)
+        attempts = 0
+        retries = 0
+        retry_pending = False
+        retry_reasons: list[str] = []
+        backoff_durations: list[float] = []
+        retry_stop_reason: str | None = None
+        last_exception: Exception | None = None
+        raw_response: Any = None
+        budget_exhausted = False
         try:
-            async with asyncio.timeout(node_timeout):
-                raw_response = await agent.arun(phase2_input)
-        except asyncio.CancelledError:
-            raise
-        except TimeoutError:
-            return {
-                status_key: AgentStatus.FAILED,  # type: ignore[misc]
-                output_key: None,  # type: ignore[misc]
-                errors_key: [_safe_strategic_error(agent_name, "timeout")],  # type: ignore[misc]
-                **_node_observability_update(
-                    node_name,
-                    active_policy,
-                    elapsed_ms=_elapsed_ms(started, clock()),
-                    attempts=1,
-                    retry_record=_build_retry_record(
-                        attempts=1,
-                        retries=0,
-                        retry_reasons=[],
-                        backoff_durations_seconds=[],
-                        retry_stop_reason="sync_worker_timeout_unsafe",
-                    ),
-                    budget_exhausted=remaining_budget_seconds(deadline, now=clock()) <= 0.0,
-                ),
-            }
-        except Exception as exc:  # noqa: BLE001
-            classification = classify_exception(exc)
-            if classification.category == ErrorCategory.CANCELLED:
-                raise asyncio.CancelledError() from exc
-            logger.warning(
-                "Phase 2 strategic node %s raised %s (category=%s)",
-                node_name,
-                type(exc).__name__,
-                classification.category.value,
+            while True:
+                node_timeout = phase2_node_timeout(
+                    active_policy, node_name, deadline, now=clock()
+                )
+                if node_timeout is None:
+                    budget_exhausted = True
+                    retry_stop_reason = "workflow_deadline_exhausted"
+                    break
+
+                if retry_pending:
+                    retries += 1
+                    retry_pending = False
+                attempts += 1
+                try:
+                    async with asyncio.timeout(node_timeout):
+                        raw_response = await agent.arun(phase2_input)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    last_exception = exc
+                    classification = classify_exception(exc)
+                    if classification.category == ErrorCategory.CANCELLED:
+                        raise asyncio.CancelledError() from exc
+                    logger.warning(
+                        "Phase 2 strategic node %s attempt %s raised %s (category=%s)",
+                        node_name,
+                        attempts,
+                        type(exc).__name__,
+                        classification.category.value,
+                        exc_info=True,
+                    )
+                    decision = evaluate_retry_eligibility(
+                        exc,
+                        classification,
+                        is_sync_node=False,
+                        sync_worker_may_be_running=False,
+                        retries_used=retries,
+                        max_retries=active_policy.max_retries_for_phase2_agent(node_name),
+                        policy=active_policy,
+                        deadline_monotonic=deadline,
+                        now=clock(),
+                        jitter_fn=jitter_fn,
+                    )
+                    if not decision.should_retry:
+                        retry_stop_reason = decision.reason
+                        remaining_budget = remaining_budget_seconds(deadline, now=clock())
+                        budget_exhausted = decision.reason in {
+                            "workflow_deadline_exhausted",
+                            "insufficient_budget_for_backoff",
+                            "insufficient_budget_for_next_attempt",
+                        } or remaining_budget <= 0.0
+                        break
+
+                    retry_reasons.append(decision.reason)
+                    backoff_durations.append(decision.backoff_seconds)
+                    slept = await _sleep_bounded_by_deadline(
+                        decision.backoff_seconds,
+                        deadline,
+                        min_budget_seconds=active_policy.min_node_budget_seconds,
+                        clock=clock,
+                        sleep=sleep,
+                    )
+                    if not slept:
+                        retry_stop_reason = "deadline_exhausted_during_backoff"
+                        budget_exhausted = True
+                        break
+                    if remaining_budget_seconds(deadline, now=clock()) <= 0.0:
+                        retry_stop_reason = "deadline_exhausted_during_backoff"
+                        budget_exhausted = True
+                        break
+                    retry_pending = True
+                    continue
+                else:
+                    last_exception = None
+                    retry_stop_reason = None
+                    break
+        finally:
+            reset_current_llm_deadline(deadline_token)
+
+        elapsed = _elapsed_ms(started, clock())
+        if last_exception is not None or attempts == 0:
+            classification = (
+                classify_exception(last_exception) if last_exception is not None else None
+            )
+            safe_code = (
+                "timeout"
+                if budget_exhausted
+                else (classification.safe_code if classification is not None else "timeout")
             )
             return {
                 status_key: AgentStatus.FAILED,  # type: ignore[misc]
                 output_key: None,  # type: ignore[misc]
-                errors_key: [_safe_strategic_error(agent_name, classification.safe_code)],  # type: ignore[misc]
+                errors_key: [_safe_strategic_error(agent_name, safe_code)],  # type: ignore[misc]
                 **_node_observability_update(
                     node_name,
                     active_policy,
-                    elapsed_ms=_elapsed_ms(started, clock()),
-                    attempts=1,
+                    elapsed_ms=elapsed,
+                    attempts=attempts,
                     retry_record=_build_retry_record(
-                        attempts=1,
-                        retries=0,
-                        retry_reasons=[],
-                        backoff_durations_seconds=[],
-                        retry_stop_reason="retries_disabled",
+                        attempts=attempts,
+                        retries=retries,
+                        retry_reasons=retry_reasons,
+                        backoff_durations_seconds=backoff_durations,
+                        retry_stop_reason=retry_stop_reason or "workflow_deadline_exhausted",
                     ),
+                    budget_exhausted=budget_exhausted,
                 ),
             }
 
-        elapsed = _elapsed_ms(started, clock())
         if not isinstance(raw_response, response_cls):
             return {
                 status_key: AgentStatus.FAILED,  # type: ignore[misc]
@@ -453,13 +534,13 @@ def _make_strategic_agent_node(
                     node_name,
                     active_policy,
                     elapsed_ms=elapsed,
-                    attempts=1,
+                    attempts=attempts,
                     retry_record=_build_retry_record(
-                        attempts=1,
-                        retries=0,
-                        retry_reasons=[],
-                        backoff_durations_seconds=[],
-                        retry_stop_reason="invalid_response_type",
+                        attempts=attempts,
+                        retries=retries,
+                        retry_reasons=retry_reasons,
+                        backoff_durations_seconds=backoff_durations,
+                        retry_stop_reason=retry_stop_reason or "invalid_response_type",
                     ),
                 ),
             }
@@ -474,13 +555,13 @@ def _make_strategic_agent_node(
                     node_name,
                     active_policy,
                     elapsed_ms=elapsed,
-                    attempts=1,
+                    attempts=attempts,
                     retry_record=_build_retry_record(
-                        attempts=1,
-                        retries=0,
-                        retry_reasons=[],
-                        backoff_durations_seconds=[],
-                        retry_stop_reason=None,
+                        attempts=attempts,
+                        retries=retries,
+                        retry_reasons=retry_reasons,
+                        backoff_durations_seconds=backoff_durations,
+                        retry_stop_reason=retry_stop_reason,
                     ),
                 ),
             }
@@ -494,13 +575,13 @@ def _make_strategic_agent_node(
                     node_name,
                     active_policy,
                     elapsed_ms=elapsed,
-                    attempts=1,
+                    attempts=attempts,
                     retry_record=_build_retry_record(
-                        attempts=1,
-                        retries=0,
-                        retry_reasons=[],
-                        backoff_durations_seconds=[],
-                        retry_stop_reason="returned_insufficient_evidence",
+                        attempts=attempts,
+                        retries=retries,
+                        retry_reasons=retry_reasons,
+                        backoff_durations_seconds=backoff_durations,
+                        retry_stop_reason=retry_stop_reason or "returned_insufficient_evidence",
                     ),
                 ),
             }
@@ -515,13 +596,13 @@ def _make_strategic_agent_node(
                 node_name,
                 active_policy,
                 elapsed_ms=elapsed,
-                attempts=1,
+                attempts=attempts,
                 retry_record=_build_retry_record(
-                    attempts=1,
-                    retries=0,
-                    retry_reasons=[],
-                    backoff_durations_seconds=[],
-                    retry_stop_reason="returned_failed_status",
+                    attempts=attempts,
+                    retries=retries,
+                    retry_reasons=retry_reasons,
+                    backoff_durations_seconds=backoff_durations,
+                    retry_stop_reason=retry_stop_reason or "returned_failed_status",
                 ),
             ),
         }
@@ -535,6 +616,8 @@ def make_swot_node(
     *,
     policy: GraphExecutionPolicy | None = None,
     clock: Clock = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    jitter_fn: Callable[[], float] | None = None,
 ) -> GraphNode:
     """Create the parallel-safe graph node adapter for `SWOTRiskAgent`."""
     return _make_strategic_agent_node(
@@ -545,6 +628,8 @@ def make_swot_node(
         response_cls=SWOTRiskAnalysisResponse,
         policy=policy,
         clock=clock,
+        sleep=sleep,
+        jitter_fn=jitter_fn,
     )
 
 
@@ -553,6 +638,8 @@ def make_mvp_node(
     *,
     policy: GraphExecutionPolicy | None = None,
     clock: Clock = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    jitter_fn: Callable[[], float] | None = None,
 ) -> GraphNode:
     """Create the parallel-safe graph node adapter for `MVPRecommendationAgent`."""
     return _make_strategic_agent_node(
@@ -563,6 +650,8 @@ def make_mvp_node(
         response_cls=MVPRecommendationResponse,
         policy=policy,
         clock=clock,
+        sleep=sleep,
+        jitter_fn=jitter_fn,
     )
 
 
@@ -571,6 +660,8 @@ def make_gtm_node(
     *,
     policy: GraphExecutionPolicy | None = None,
     clock: Clock = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    jitter_fn: Callable[[], float] | None = None,
 ) -> GraphNode:
     """Create the parallel-safe graph node adapter for `GTMStrategyAgent`."""
     return _make_strategic_agent_node(
@@ -581,6 +672,8 @@ def make_gtm_node(
         response_cls=GTMStrategyResponse,
         policy=policy,
         clock=clock,
+        sleep=sleep,
+        jitter_fn=jitter_fn,
     )
 
 

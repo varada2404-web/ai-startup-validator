@@ -18,6 +18,7 @@ None of these contracts alter `OrchestrationResponse` or existing public API sch
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -25,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.agents.market_analysis.schemas import (
     EvidenceReliability,
     ExtractedNumericFact,
+    MarketSizeBreakdown,
     NumericMetricType,
 )
 from app.agents.orchestrator.schemas import AgentStatus
@@ -32,7 +34,14 @@ from app.agents.swot_risk.schemas import RiskItem
 
 ContextSource = Literal["user", "heuristic", "llm", "demo"]
 EvidenceSufficiencyLevel = Literal["unknown", "insufficient", "partial", "sufficient"]
-ResearchAgentId = Literal["agent1", "agent2", "agent3"]
+ResearchAgentId = Literal[
+    "agent1",
+    "agent2",
+    "agent3",
+    "swot_risk",
+    "mvp_recommendation",
+    "gtm_strategy",
+]
 ResearchDomain = Literal["idea_research", "market_analysis", "competitor_analysis"]
 DomainCoverage = Literal["full", "partial", "sources_only", "missing"]
 
@@ -45,6 +54,7 @@ ClaimEpistemicType = Literal[
 ]
 ClaimCategory = Literal[
     "market_size",
+    "market_pricing",
     "market_growth",
     "customer_segment",
     "customer_pain_point",
@@ -59,14 +69,22 @@ ClaimCategory = Literal[
     "competitor_official_website",
     "competitor_classification",
     "market_gap",
+    "regulatory_risk",
+    "adoption_barrier",
+    "technical_feasibility",
+    "gtm_channel",
+    "pricing_benchmark",
+    "partnership_or_distribution",
+    "strategic_threat",
 ]
 ConflictType = Literal[
     "numeric_divergence",
     "reported_discrepancy",
     "non_comparable_scope",
+    "unknown_comparability",
     "categorical_contradiction",
 ]
-ConflictResolutionStatus = Literal["unresolved", "non_comparable"]
+ConflictResolutionStatus = Literal["unresolved", "non_comparable", "unknown_comparability"]
 
 
 def _normalize_optional_str(value: str | None) -> str | None:
@@ -160,6 +178,17 @@ class AgentExecutionSummary(BaseModel):
         return self
 
 
+class SourceRetrievalObservation(BaseModel):
+    """Provider metadata for one Agent 3 query/category occurrence."""
+
+    query: str = ""
+    category: str = ""
+    published_at: datetime | None = None
+    retrieved_at: datetime | None = None
+    provider_score: float | None = None
+    provider_metadata: dict[str, str | int | float | bool | None] | None = None
+
+
 class SourceOriginRef(BaseModel):
     """Exact agent-specific origin record merged into a canonical source."""
 
@@ -170,6 +199,7 @@ class SourceOriginRef(BaseModel):
     original_url: str = Field(..., min_length=1, max_length=2048)
     queries: list[str] = Field(default_factory=list)
     categories: list[str] = Field(default_factory=list)
+    observations: list[SourceRetrievalObservation] = Field(default_factory=list)
 
 
 class SourceSnippetRecord(BaseModel):
@@ -353,6 +383,12 @@ class ConflictingEvidenceRecord(BaseModel):
                 raise ValueError(
                     "non_comparable_scope conflicts must have resolution_status='non_comparable'."
                 )
+        elif self.conflict_type == "unknown_comparability":
+            if self.resolution_status != "unknown_comparability":
+                raise ValueError(
+                    "unknown_comparability records must have resolution_status="
+                    "'unknown_comparability'."
+                )
         elif self.conflict_type == "numeric_divergence":
             if self.resolution_status != "unresolved":
                 raise ValueError(
@@ -372,6 +408,29 @@ class ConflictingEvidenceRecord(BaseModel):
                     "numeric_divergence positions require explicit geography and reporting_period."
                 )
         return self
+
+
+class SupplementalResearchRecord(BaseModel):
+    """Serializable record of supplemental sources and claims discovered by an agent."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    agent_id: ResearchAgentId
+    research_objective: str = Field(..., min_length=1, max_length=500)
+    research_status: Literal[
+        "completed",
+        "partial",
+        "reused_only",
+        "skipped",
+        "failed",
+        "budget_exhausted",
+    ] = "reused_only"
+    reused_source_ids: list[str] = Field(default_factory=list)
+    new_sources: list[CanonicalSourceRecord] = Field(default_factory=list)
+    updated_existing_sources: list[CanonicalSourceRecord] = Field(default_factory=list)
+    discovered_claims: list[CanonicalClaim] = Field(default_factory=list)
+    gaps_addressed: list[str] = Field(default_factory=list)
+    remaining_gaps: list[str] = Field(default_factory=list)
 
 
 class EvidenceQualitySummary(BaseModel):
@@ -414,6 +473,7 @@ class AggregatedResearchBundle(BaseModel):
     canonical_source_id_by_origin: dict[str, str] = Field(default_factory=dict)
     claims: list[CanonicalClaim] = Field(default_factory=list)
     numeric_facts: list[AggregatedNumericFact] = Field(default_factory=list)
+    market_size_breakdown: MarketSizeBreakdown | None = None
     assumptions: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     research_gaps: list[str] = Field(default_factory=list)

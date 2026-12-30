@@ -13,7 +13,11 @@ from fastapi.staticfiles import StaticFiles
 from app.api.legacy_search import router as legacy_search_router
 from app.api.routes import router
 from app.config.settings import ApplicationConfig, load_config
-from app.core.errors import http_error_handler, validation_error_handler
+from app.core.errors import (
+    RequestBodySizeLimitMiddleware,
+    http_error_handler,
+    validation_error_handler,
+)
 from app.pipeline.runner import PipelineRunner
 from app.pipeline.store import RunStore
 from app.providers.llm.factory import create_idea_understanding_provider
@@ -81,6 +85,7 @@ def create_app(
     app.state.provider_call_budget = provider_budget
     app.state.sync_provider_semaphore = provider_budget
     app.state.llm_concurrency_budget = llm_budget
+    app.add_middleware(RequestBodySizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[

@@ -20,7 +20,7 @@ import {
 export class ApiError extends Error {
   constructor(
     message,
-    { status = 0, code = "api_error", stage = null, details = null } = {},
+    { status = 0, code = "api_error", stage = null, details = null, fieldErrors = null } = {},
   ) {
     super(message);
     this.name = "ApiError";
@@ -28,6 +28,7 @@ export class ApiError extends Error {
     this.code = code;
     this.stage = stage;
     this.details = details;
+    this.fieldErrors = Array.isArray(fieldErrors) ? fieldErrors : null;
   }
 }
 
@@ -61,6 +62,11 @@ export class RequestTimeoutError extends Error {
 
 export function extractApiError(body, status) {
   const detail = body?.detail ?? body?.error;
+  const fieldErrors = Array.isArray(body?.field_errors)
+    ? body.field_errors
+    : Array.isArray(detail?.field_errors)
+      ? detail.field_errors
+      : null;
 
   // FastAPI 422 validation error list
   if (Array.isArray(detail) && detail.length > 0) {
@@ -76,6 +82,7 @@ export function extractApiError(body, status) {
       status,
       code: "validation_error",
       details: detail,
+      fieldErrors,
     });
   }
 
@@ -92,6 +99,7 @@ export function extractApiError(body, status) {
       code,
       stage,
       details: detail,
+      fieldErrors,
     });
   }
 
@@ -100,6 +108,20 @@ export function extractApiError(body, status) {
       status,
       code: status === 429 ? "live_run_limit" : "http_error",
     });
+  }
+
+  if (status === 413) {
+    return new ApiError(
+      "The submitted request is too large. Shorten the startup idea description and try again.",
+      { status, code: "payload_too_large" },
+    );
+  }
+
+  if (status === 409) {
+    return new ApiError(
+      "An evaluation with this run ID is already in progress. Wait for it to finish or retry shortly.",
+      { status, code: "duplicate_active_run_id" },
+    );
   }
 
   if (status === 429) {
@@ -196,6 +218,30 @@ async function fetchJson(
     globalThis.clearTimeout(timerId);
     if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
+}
+
+export async function validateEvaluationInput(
+  { idea, target_geography, target_customer = null },
+  {
+    signal = null,
+    url = ENDPOINTS.evaluationsValidate,
+    timeoutMs = 5_000,
+    fetchImpl = globalThis.fetch,
+  } = {},
+) {
+  return fetchJson(url, {
+    method: "POST",
+    body: {
+      idea: typeof idea === "string" ? idea : "",
+      target_geography: typeof target_geography === "string" ? target_geography : "",
+      target_customer: typeof target_customer === "string" && target_customer.trim()
+        ? target_customer.trim()
+        : null,
+    },
+    signal,
+    timeoutMs,
+    fetchImpl,
+  });
 }
 
 export async function checkHealth({

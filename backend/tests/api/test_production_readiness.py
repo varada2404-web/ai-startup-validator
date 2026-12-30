@@ -16,6 +16,9 @@ from app.agents.market_analysis.schemas import (
     MarketAnalysisResponse,
     MarketAnalysisStatus,
     MarketOverview,
+    MarketSizeBreakdown,
+    MarketSizeEstimate,
+    MarketSizingMethod,
 )
 from app.config.settings import ApplicationConfig
 from app.graph.builder import LangGraphAgentOrchestrator
@@ -77,6 +80,24 @@ def _stub_agent2_output(
             business_model="B2B SaaS",
             target_geography=["India"],
             target_customer_segments=["Independent retailers"],
+        ),
+        market_size=MarketSizeBreakdown(
+            currency="USD",
+            tam=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
+            sam=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
+            som=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
         ),
         evidence=[],
     )

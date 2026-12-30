@@ -371,6 +371,7 @@ class OrchestrationGraphState(TypedDict, total=False):
     agent1_status: AgentStatus
     agent1_output: Agent1RunResponse | None
     agent1_errors: list[AgentError]
+    agent1_llm_attempt_details: list[dict[str, Any]]
 
     # Agent 2 — Market Analysis
     agent2_status: AgentStatus
@@ -502,6 +503,7 @@ def create_initial_state(
         "agent1_status": AgentStatus.IDLE,
         "agent1_output": None,
         "agent1_errors": [],
+        "agent1_llm_attempt_details": [],
         "agent2_status": AgentStatus.WAITING,
         "agent2_output": None,
         "agent2_errors": [],

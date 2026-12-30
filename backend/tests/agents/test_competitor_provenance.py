@@ -117,7 +117,7 @@ def test_generated_source_url_not_retrieved_is_not_promoted_to_evidence():
     report = _run(CompetitorDiscoveryAgent(_Search([retrieved]), _LLM([candidate])))
 
     assert report.competitors == []
-    assert report.evidence_status == "insufficient"
+    assert report.evidence_status == "partial"
     assert report.search_status == CompetitorSearchStatus.SUCCEEDED
 
 
@@ -135,7 +135,7 @@ def test_distinct_source_query_is_not_collapsed_by_url_normalization():
     report = _run(CompetitorDiscoveryAgent(_Search([retrieved]), _LLM([candidate])))
 
     assert report.competitors == []
-    assert report.evidence_status == "insufficient"
+    assert report.evidence_status == "partial"
 
 
 def test_competitor_website_is_separate_from_supporting_evidence_urls():

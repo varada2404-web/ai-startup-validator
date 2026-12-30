@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import ssl
 import threading
+from contextvars import ContextVar
 
 import httpx
 import truststore
@@ -13,6 +15,11 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel
+
+from app.providers.llm_budget import (
+    mark_current_provider_request_started,
+    remaining_llm_budget,
+)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_TIMEOUT_SECONDS = 30.0
@@ -46,6 +53,10 @@ class GeminiInvalidResponseError(GeminiProviderError):
     """Raised when Gemini returns an empty or unreadable response."""
 
 
+class GeminiEmptyResponseError(GeminiInvalidResponseError):
+    """Raised specifically when Gemini returns no response text."""
+
+
 def _is_schema_complexity_error(exc: genai_errors.APIError) -> bool:
     """Return True when Gemini rejects a Pydantic response_schema for FSA state complexity."""
     if exc.code != 400:
@@ -55,6 +66,9 @@ def _is_schema_complexity_error(exc: genai_errors.APIError) -> bool:
         "too many states" in msg
         or ("schema" in msg and "constraint" in msg)
         or "too deeply nested" in msg
+        or "nesting depth" in msg
+        or "additionalproperties" in msg
+        or "schema is too complex" in msg
     )
 
 
@@ -123,6 +137,63 @@ def _extract_gemini_usage(response: object) -> dict[str, int] | None:
     return result or None
 
 
+_CONTENT_FILTER_FINISH_REASONS: frozenset[str] = frozenset(
+    {
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+    }
+)
+
+
+def _normalize_enum_name(value: object) -> str:
+    if value is None:
+        return ""
+    name = getattr(value, "name", None)
+    raw = str(name if isinstance(name, str) and name else value).strip().upper()
+    if "." in raw:
+        raw = raw.rsplit(".", 1)[-1]
+    return raw
+
+
+def _extract_verified_gemini_text(response: object) -> str:
+    """Inspect finish_reason & prompt_feedback before returning non-empty response text."""
+    prompt_feedback = getattr(response, "prompt_feedback", None)
+    block_reason = _normalize_enum_name(getattr(prompt_feedback, "block_reason", None))
+    if block_reason and block_reason not in {"BLOCK_REASON_UNSPECIFIED", "NONE"}:
+        err = GeminiInvalidResponseError(
+            f"Gemini blocked the prompt due to content filtering ({block_reason})."
+        )
+        err.provider_failure_category = "content_filtered"  # type: ignore[attr-defined]
+        raise err
+
+    candidates = getattr(response, "candidates", None)
+    if isinstance(candidates, (list, tuple)) and candidates:
+        finish_reason = _normalize_enum_name(getattr(candidates[0], "finish_reason", None))
+        if finish_reason in _CONTENT_FILTER_FINISH_REASONS:
+            err = GeminiInvalidResponseError(
+                f"Gemini stopped generation due to content filtering ({finish_reason})."
+            )
+            err.provider_failure_category = "content_filtered"  # type: ignore[attr-defined]
+            raise err
+        if finish_reason == "MAX_TOKENS":
+            err = GeminiInvalidResponseError(
+                "Gemini response was truncated by the output token limit (MAX_TOKENS)."
+            )
+            err.provider_failure_category = "truncated_response"  # type: ignore[attr-defined]
+            raise err
+
+    text = getattr(response, "text", None)
+    if not isinstance(text, str) or not text.strip():
+        err = GeminiEmptyResponseError("Gemini returned an empty response.")
+        err.provider_failure_category = "empty_response"  # type: ignore[attr-defined]
+        raise err
+
+    return text.strip()
+
+
 class GeminiProvider:
     """Thin wrapper around the official Google Gen AI SDK for structured generation."""
 
@@ -138,6 +209,9 @@ class GeminiProvider:
         self._model_override = model
         self._timeout_override = timeout_seconds
         self._usage_local = threading.local()
+        self._async_usage: ContextVar[dict[str, int] | None] = ContextVar(
+            f"gemini_last_usage_{id(self)}", default=None
+        )
         self._schema_cache_lock = threading.Lock()
         self._complex_schema_cache: set[tuple[str, type[BaseModel]]] = set()
 
@@ -154,7 +228,12 @@ class GeminiProvider:
 
     @property
     def last_usage(self) -> dict[str, int] | None:
-        """Return token usage metadata from the most recent call on this thread, if available."""
+        """Return usage for this async task, or the most recent sync thread call."""
+        try:
+            if asyncio.current_task() is not None:
+                return self._async_usage.get()
+        except RuntimeError:
+            pass
         return getattr(self._usage_local, "usage", None)
 
     def _get_api_key(self) -> str:
@@ -195,6 +274,11 @@ class GeminiProvider:
 
         if timeout_seconds <= 0:
             raise GeminiConfigError("GEMINI_TIMEOUT_SECONDS must be greater than zero.")
+        remaining = remaining_llm_budget()
+        if remaining is not None:
+            if remaining <= 0.0:
+                raise GeminiTimeoutError("Gemini request exceeded the active workflow deadline.")
+            timeout_seconds = min(timeout_seconds, remaining)
         return max(1, int(timeout_seconds * 1000))
 
     def _create_client(self) -> genai.Client:
@@ -208,6 +292,23 @@ class GeminiProvider:
             ),
         )
 
+    def _create_async_client(self) -> genai.Client:
+        """Create a Gemini SDK client configured for deadline-scoped async calls."""
+        api_key = self._get_api_key()
+        timeout_ms = self._get_timeout_ms()
+        verify_context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return genai.Client(
+            api_key=api_key,
+            http_options=genai_types.HttpOptions(
+                timeout=timeout_ms,
+                client_args={"verify": verify_context},
+                async_client_args={
+                    "verify": truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                },
+                retry_options=genai_types.HttpRetryOptions(attempts=1),
+            ),
+        )
+
     def _classify_api_error(self, exc: genai_errors.APIError) -> GeminiProviderError:
         message_lower = str(exc).lower()
         if (
@@ -216,17 +317,32 @@ class GeminiProvider:
             or "permission_denied" in message_lower
             or "api key not valid" in message_lower
         ):
-            return GeminiAuthError("Gemini API authentication failed.")
-        if exc.code in (408, 504) or "timeout" in message_lower or "deadline" in message_lower:
-            return GeminiTimeoutError("Gemini API request timed out.")
-        if (
+            error: GeminiProviderError = GeminiAuthError("Gemini API authentication failed.")
+            error.provider_failure_category = "auth_or_config_failure"  # type: ignore[attr-defined]
+        elif exc.code in (408, 504) or "timeout" in message_lower or "deadline" in message_lower:
+            error = GeminiTimeoutError("Gemini API request timed out.")
+            error.provider_failure_category = "provider_timeout"  # type: ignore[attr-defined]
+        elif (
             exc.code == 429
             or "rate limit" in message_lower
             or "resource_exhausted" in message_lower
             or "quota" in message_lower
         ):
-            return GeminiRateLimitError("Gemini API rate limit exceeded.")
-        return GeminiUnavailableError("Gemini API request failed or service is unavailable.")
+            error = GeminiRateLimitError("Gemini API rate limit exceeded.")
+            if "quota" in message_lower or "resource_exhausted" in message_lower:
+                error.provider_failure_category = "quota_exhaustion"  # type: ignore[attr-defined]
+            else:
+                error.provider_failure_category = "rate_limit"  # type: ignore[attr-defined]
+        else:
+            error = GeminiUnavailableError(
+                "Gemini API request failed or service is unavailable."
+            )
+            if isinstance(exc.code, int) and 500 <= exc.code < 600:
+                error.provider_failure_category = "provider_server_error"  # type: ignore[attr-defined]
+            else:
+                error.provider_failure_category = "unknown_provider_error"  # type: ignore[attr-defined]
+        error.http_status = exc.code
+        return error
 
     def generate_json(
         self,
@@ -265,6 +381,7 @@ class GeminiProvider:
 
         try:
             try:
+                mark_current_provider_request_started()
                 response = client.models.generate_content(
                     model=model,
                     contents=prompt,
@@ -276,6 +393,11 @@ class GeminiProvider:
                     and response_schema is not None
                     and _is_schema_complexity_error(exc)
                 ):
+                    remaining = remaining_llm_budget()
+                    if remaining is not None and remaining <= 0.0:
+                        raise GeminiTimeoutError(
+                            "Gemini request exceeded the active workflow deadline."
+                        )
                     with self._schema_cache_lock:
                         self._complex_schema_cache.add((model, response_schema))
                     # Retry once in JSON-only mode with explicit JSON Schema instructions;
@@ -295,23 +417,152 @@ class GeminiProvider:
                 else:
                     raise
         except (TimeoutError, httpx.TimeoutException) as exc:
-            raise GeminiTimeoutError("Gemini API request timed out.") from exc
+            err = GeminiTimeoutError("Gemini API request timed out.")
+            err.provider_failure_category = "provider_timeout"  # type: ignore[attr-defined]
+            raise err from exc
         except genai_errors.APIError as exc:
             raise self._classify_api_error(exc) from exc
         except (httpx.HTTPError, ConnectionError, OSError) as exc:
-            raise GeminiUnavailableError("Unable to connect to the Gemini API.") from exc
+            err = GeminiUnavailableError("Unable to connect to the Gemini API.")
+            err.provider_failure_category = "connection_failure"  # type: ignore[attr-defined]
+            raise err from exc
         except GeminiProviderError:
             raise
         except Exception as exc:
-            raise GeminiUnavailableError("Unexpected error communicating with Gemini API.") from exc
+            err = GeminiUnavailableError("Unexpected error communicating with Gemini API.")
+            err.provider_failure_category = "unknown_provider_error"  # type: ignore[attr-defined]
+            raise err from exc
         finally:
             close = getattr(client, "close", None)
             if callable(close):
                 close()
 
         self._usage_local.usage = _extract_gemini_usage(response)
-        text = getattr(response, "text", None)
-        if not isinstance(text, str) or not text.strip():
-            raise GeminiInvalidResponseError("Gemini returned an empty response.")
+        return _extract_verified_gemini_text(response)
 
-        return text.strip()
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        """Generate structured JSON through the native asynchronous Gemini SDK."""
+        client = self._create_async_client()
+        async_client = None
+        self._async_usage.set(None)
+        response: object
+        cancelled = False
+        try:
+            model = self._get_model()
+            with self._schema_cache_lock:
+                use_json_only_directly = bool(
+                    response_schema is not None
+                    and (model, response_schema) in self._complex_schema_cache
+                )
+
+            if use_json_only_directly and response_schema is not None:
+                config = genai_types.GenerateContentConfig(
+                    system_instruction=_append_schema_instruction(
+                        system_instruction, response_schema
+                    ),
+                    temperature=temperature,
+                    max_output_tokens=8192,
+                    response_mime_type="application/json",
+                    automatic_continuation=False,
+                )
+            else:
+                config = genai_types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    max_output_tokens=8192,
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    automatic_continuation=False,
+                )
+
+            async_client = client.aio
+            try:
+                mark_current_provider_request_started()
+                response = await async_client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=config,
+                )
+            except genai_errors.APIError as exc:
+                if (
+                    not use_json_only_directly
+                    and response_schema is not None
+                    and _is_schema_complexity_error(exc)
+                ):
+                    remaining = remaining_llm_budget()
+                    if remaining is not None and remaining <= 0.0:
+                        raise GeminiTimeoutError(
+                            "Gemini request exceeded the active workflow deadline."
+                        )
+                    with self._schema_cache_lock:
+                        self._complex_schema_cache.add((model, response_schema))
+                    fallback_config = genai_types.GenerateContentConfig(
+                        system_instruction=_append_schema_instruction(
+                            system_instruction, response_schema
+                        ),
+                        temperature=temperature,
+                        max_output_tokens=8192,
+                        response_mime_type="application/json",
+                        automatic_continuation=False,
+                    )
+                    response = await async_client.models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=fallback_config,
+                    )
+                else:
+                    raise
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            err = GeminiTimeoutError("Gemini API request timed out.")
+            err.provider_failure_category = "provider_timeout"  # type: ignore[attr-defined]
+            raise err from exc
+        except genai_errors.APIError as exc:
+            raise self._classify_api_error(exc) from exc
+        except (httpx.HTTPError, ConnectionError, OSError) as exc:
+            err = GeminiUnavailableError("Unable to connect to the Gemini API.")
+            err.provider_failure_category = "connection_failure"  # type: ignore[attr-defined]
+            raise err from exc
+        except GeminiProviderError:
+            raise
+        except Exception as exc:
+            err = GeminiUnavailableError(
+                "Unexpected error communicating with Gemini API."
+            )
+            err.provider_failure_category = "unknown_provider_error"  # type: ignore[attr-defined]
+            raise err from exc
+        finally:
+            cleanup_error: BaseException | None = None
+            try:
+                if async_client is None:
+                    async_client = getattr(client, "aio", None)
+                aclose = getattr(async_client, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+            except BaseException as exc:
+                cleanup_error = exc
+            try:
+                close = getattr(client, "close", None)
+                if callable(close):
+                    close()
+            except BaseException as exc:
+                if cleanup_error is None or isinstance(exc, asyncio.CancelledError):
+                    cleanup_error = exc
+            if cleanup_error is not None:
+                if cancelled and not isinstance(cleanup_error, asyncio.CancelledError):
+                    # Preserve the in-flight cancellation while still attempting both closes.
+                    pass
+                else:
+                    raise cleanup_error
+
+        self._async_usage.set(_extract_gemini_usage(response))
+        return _extract_verified_gemini_text(response)

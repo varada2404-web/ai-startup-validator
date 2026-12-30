@@ -158,9 +158,13 @@ def test_demo_agent1_agent2_and_orchestration_use_local_providers(
 def test_live_provider_dependencies_keep_existing_provider_selection(monkeypatch) -> None:
     import app.main as main_module
 
+    class _ProviderDouble:
+        def __init__(self, provider_name):
+            self.provider_name = provider_name
+
     sentinels = {
-        "gemini": object(),
-        "groq": object(),
+        "gemini": _ProviderDouble("gemini"),
+        "groq": _ProviderDouble("groq"),
         "tavily": object(),
     }
     monkeypatch.setattr(main_module, "GeminiProvider", lambda: sentinels["gemini"])

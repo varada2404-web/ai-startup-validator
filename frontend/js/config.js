@@ -35,6 +35,7 @@ export const ENDPOINTS = Object.freeze({
   agent2MarketAnalysis: endpoint("/api/v1/agent2/market-analysis"),
   orchestratorRun: endpoint("/api/v1/orchestrator/run"),
   evaluations: endpoint("/api/v2/evaluations"),
+  evaluationsValidate: endpoint("/api/v2/evaluations/validate"),
 });
 
 export const REQUEST_TIMEOUT_MS = 120_000;

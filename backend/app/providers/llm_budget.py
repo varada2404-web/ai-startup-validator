@@ -28,13 +28,14 @@ Key properties
 from __future__ import annotations
 
 import asyncio
+import inspect
 import math
 import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypeVar
 
@@ -56,6 +57,70 @@ _ACTIVE_CANCEL_EVENT: ContextVar[threading.Event | None] = ContextVar(
     "llm_budget_active_cancel_event",
     default=None,
 )
+
+_ACTIVE_LLM_DEADLINE: ContextVar[float | None] = ContextVar(
+    "llm_budget_active_deadline_monotonic",
+    default=None,
+)
+
+_ACTIVE_PROVIDER_ATTEMPT: ContextVar[dict[str, Any] | None] = ContextVar(
+    "llm_budget_active_provider_attempt",
+    default=None,
+)
+
+
+def mark_current_provider_request_started() -> None:
+    """Mark the SDK request boundary without recording request content."""
+    attempt = _ACTIVE_PROVIDER_ATTEMPT.get()
+    if attempt is not None:
+        attempt["request_started"] = True
+
+
+def _monotonic_now() -> float:
+    """Return the current loop clock, or its equivalent monotonic clock in sync code."""
+    try:
+        return asyncio.get_running_loop().time()
+    except RuntimeError:
+        return time.monotonic()
+
+
+def set_current_llm_deadline(deadline: float) -> Token[float | None]:
+    """Set an absolute monotonic deadline and return its ContextVar reset token.
+
+    The value uses the same clock convention as ``asyncio.get_running_loop().time()``.
+    Callers must reset the returned token in a ``finally`` block; deadlines are never
+    replaced with a fresh duration by this helper.
+    """
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+        raise ValueError("LLM deadline must be a finite monotonic timestamp.")
+    try:
+        deadline_value = float(deadline)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("LLM deadline must be a finite monotonic timestamp.") from exc
+    if not math.isfinite(deadline_value):
+        raise ValueError("LLM deadline must be a finite monotonic timestamp.")
+    return _ACTIVE_LLM_DEADLINE.set(deadline_value)
+
+
+def reset_current_llm_deadline(token: Token[float | None]) -> None:
+    """Restore the deadline value that preceded ``set_current_llm_deadline``."""
+    _ACTIVE_LLM_DEADLINE.reset(token)
+
+
+def current_llm_deadline() -> float | None:
+    """Return the current absolute monotonic LLM deadline, if one is set."""
+    return _ACTIVE_LLM_DEADLINE.get()
+
+
+def remaining_llm_budget() -> float | None:
+    """Return seconds remaining, zero when expired, or None for legacy callers."""
+    deadline = current_llm_deadline()
+    if deadline is None:
+        return None
+    remaining = deadline - _monotonic_now()
+    if not math.isfinite(remaining):
+        return 0.0
+    return max(0.0, remaining)
 
 
 def current_llm_cancel_event() -> threading.Event | None:
@@ -582,8 +647,19 @@ class LLMConcurrencyBudget:
 # ---------------------------------------------------------------------------
 
 
+def _supports_keyword(callable_obj: object, keyword: str) -> bool:
+    try:
+        parameters = inspect.signature(callable_obj).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.name == keyword or parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
 class BoundedStructuredLLMProvider:
-    """Adapter bounding a synchronous StructuredLLMProvider (Gemini or Groq)."""
+    """Adapter bounding synchronous or native asynchronous Gemini/Groq calls."""
 
     def __init__(
         self,
@@ -604,6 +680,9 @@ class BoundedStructuredLLMProvider:
         self._provider = provider
         self._budget = budget
         self.provider_name = resolved_name
+        self._last_attempt_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
+            f"llm_attempt_metadata_{id(self)}", default=None
+        )
         self._acquire_timeout_seconds = (
             None
             if acquire_timeout_seconds is None
@@ -620,6 +699,11 @@ class BoundedStructuredLLMProvider:
     @property
     def budget(self) -> LLMConcurrencyBudget:
         return self._budget
+
+    @property
+    def last_attempt_metadata(self) -> dict[str, Any]:
+        details = self._last_attempt_metadata.get()
+        return dict(details) if details is not None else {}
 
     def get_model(self) -> str:
         if hasattr(self._provider, "get_model"):
@@ -647,19 +731,138 @@ class BoundedStructuredLLMProvider:
         if effective_cancel is not None and effective_cancel.is_set():
             raise LLMConcurrencyCancelledError(self.provider_name)
 
+        pool = self._budget.pool_for(self.provider_name)
+        acquire_timeout = (
+            self._acquire_timeout_seconds
+            if self._acquire_timeout_seconds is not None
+            else pool.default_acquire_timeout_seconds
+        )
+        remaining = remaining_llm_budget()
+        if remaining is not None:
+            if remaining <= 0.0:
+                raise LLMConcurrencyTimeoutError(self.provider_name, acquire_timeout)
+            acquire_timeout = min(acquire_timeout, remaining)
+
         with self._budget.sync_permit(
             self.provider_name,
-            timeout=self._acquire_timeout_seconds,
+            timeout=acquire_timeout,
             cancel_event=effective_cancel,
         ):
             if effective_cancel is not None and effective_cancel.is_set():
                 raise LLMConcurrencyCancelledError(self.provider_name)
+            remaining_after_acquire = remaining_llm_budget()
+            if remaining_after_acquire is not None and remaining_after_acquire <= 0.0:
+                raise LLMConcurrencyTimeoutError(self.provider_name, acquire_timeout)
             return self._provider.generate_json(
                 prompt=prompt,
                 system_instruction=system_instruction,
                 response_schema=response_schema,
                 temperature=temperature,
             )
+
+    async def agenerate_json(
+        self,
+        prompt: str,
+        *,
+        system_instruction: str | None = None,
+        response_schema: type[BaseModel] | None = None,
+        temperature: float = 0.2,
+    ) -> str:
+        """Call an async provider natively or a sync provider in a worker thread.
+
+        The permit encloses the complete operation. For sync workers, shielding and
+        waiting after coroutine cancellation prevents releasing that permit while the
+        underlying thread is still making the provider call.
+        """
+        attempt_details: dict[str, Any] = {
+            "request_started": False,
+            "provider_invocation_started": False,
+            "skipped_reason": None,
+            "permit_wait_ms": None,
+        }
+        self._last_attempt_metadata.set(attempt_details)
+        permit_started = time.perf_counter()
+        try:
+            pool = self._budget.pool_for(self.provider_name)
+            acquire_timeout = (
+                self._acquire_timeout_seconds
+                if self._acquire_timeout_seconds is not None
+                else pool.default_acquire_timeout_seconds
+            )
+            remaining = remaining_llm_budget()
+            if remaining is not None:
+                if remaining <= 0.0:
+                    raise LLMConcurrencyTimeoutError(self.provider_name, acquire_timeout)
+                acquire_timeout = min(acquire_timeout, remaining)
+
+            async with self._budget.async_permit(
+                self.provider_name,
+                timeout=acquire_timeout,
+            ):
+                attempt_details["permit_wait_ms"] = max(
+                    0, round((time.perf_counter() - permit_started) * 1000)
+                )
+                # A waiter may receive a permit as its deadline expires. Recheck after
+                # acquisition so that this race cannot start a provider request late.
+                remaining_after_acquire = remaining_llm_budget()
+                if remaining_after_acquire is not None and remaining_after_acquire <= 0.0:
+                    raise LLMConcurrencyTimeoutError(self.provider_name, acquire_timeout)
+                async_generate = getattr(self._provider, "agenerate_json", None)
+                if callable(async_generate):
+                    attempt_details["provider_invocation_started"] = True
+                    attempt_token = _ACTIVE_PROVIDER_ATTEMPT.set(attempt_details)
+                    try:
+                        return await async_generate(
+                            prompt=prompt,
+                            system_instruction=system_instruction,
+                            response_schema=response_schema,
+                            temperature=temperature,
+                        )
+                    finally:
+                        _ACTIVE_PROVIDER_ATTEMPT.reset(attempt_token)
+
+                sync_generate = getattr(self._provider, "generate_json", None)
+                if not callable(sync_generate):
+                    raise TypeError(
+                        f"Provider {self.provider_name!r} implements neither "
+                        "agenerate_json() nor generate_json()."
+                    )
+                remaining_before_dispatch = remaining_llm_budget()
+                if remaining_before_dispatch is not None and remaining_before_dispatch <= 0.0:
+                    raise LLMConcurrencyTimeoutError(self.provider_name, acquire_timeout)
+
+                attempt_details["provider_invocation_started"] = True
+                attempt_token = _ACTIVE_PROVIDER_ATTEMPT.set(attempt_details)
+                try:
+                    worker = asyncio.create_task(asyncio.to_thread(
+                        sync_generate,
+                        prompt=prompt,
+                        system_instruction=system_instruction,
+                        response_schema=response_schema,
+                        temperature=temperature,
+                    ))
+                    try:
+                        return await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        # Cancellation cannot stop a running thread. Hold its permit to completion.
+                        while not worker.done():
+                            try:
+                                await asyncio.shield(worker)
+                            except asyncio.CancelledError:
+                                continue
+                            except BaseException:
+                                break
+                        raise
+                finally:
+                    _ACTIVE_PROVIDER_ATTEMPT.reset(attempt_token)
+        except BaseException:
+            if attempt_details["permit_wait_ms"] is None:
+                attempt_details["permit_wait_ms"] = max(
+                    0, round((time.perf_counter() - permit_started) * 1000)
+                )
+            if not attempt_details["request_started"]:
+                attempt_details["skipped_reason"] = "concurrency_or_deadline_before_provider_call"
+            raise
 
 
 def wrap_structured_llm_provider(
@@ -714,15 +917,42 @@ class BoundedCompetitorAnalysisProvider:
         snippets: list[dict[str, Any]],
         *,
         context: Any = None,
+        diagnostics: dict[str, object] | None = None,
     ) -> Any:
         try:
+            analyse_kwargs: dict[str, object] = {}
+            if context is not None:
+                analyse_kwargs["context"] = context
+            if diagnostics is not None and _supports_keyword(
+                self._provider.analyse, "diagnostics"
+            ):
+                analyse_kwargs["diagnostics"] = diagnostics
+
+            # Prefer per-attempt permit acquisition so the Gemini concurrency permit
+            # is released immediately after each request and never held during backoff.
+            if _supports_keyword(self._provider.analyse, "permit_factory"):
+                def _permit_factory() -> Any:
+                    return self._budget.async_permit(
+                        "gemini",
+                        timeout=self._acquire_timeout_seconds,
+                    )
+
+                analyse_kwargs["permit_factory"] = _permit_factory
+                return await self._provider.analyse(idea, snippets, **analyse_kwargs)
+
+            if diagnostics is not None:
+                diagnostics["execution_phase"] = "concurrency_permit_acquisition"
             async with self._budget.async_permit(
                 "gemini",
                 timeout=self._acquire_timeout_seconds,
             ):
-                if context is None:
-                    return await self._provider.analyse(idea, snippets)
-                return await self._provider.analyse(idea, snippets, context=context)
+                if diagnostics is not None:
+                    diagnostics["execution_phase"] = (
+                        "provider_input_preparation"
+                        if "diagnostics" in analyse_kwargs
+                        else "provider_request"
+                    )
+                return await self._provider.analyse(idea, snippets, **analyse_kwargs)
         except LLMConcurrencyTimeoutError as exc:
             raise ProviderFailure(
                 ProviderError(
@@ -815,6 +1045,11 @@ __all__ = [
     "LLMProviderKey",
     "ProviderPermitPool",
     "current_llm_cancel_event",
+    "current_llm_deadline",
+    "mark_current_provider_request_started",
+    "remaining_llm_budget",
+    "reset_current_llm_deadline",
     "run_in_cancellable_thread",
+    "set_current_llm_deadline",
     "wrap_structured_llm_provider",
 ]

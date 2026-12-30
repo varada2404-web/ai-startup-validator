@@ -11,6 +11,7 @@ class StartupIdeaInput(BaseModel):
     idea: str = Field(
         ...,
         min_length=20,
+        max_length=4000,
         description="Detailed description of the startup idea to validate.",
         examples=[
             "An AI-powered mobile app that helps small retail shop owners automate inventory "
@@ -20,6 +21,7 @@ class StartupIdeaInput(BaseModel):
     target_geography: str = Field(
         ...,
         min_length=2,
+        max_length=120,
         description="Target country, region, or market geography for the startup.",
         examples=["India", "United States", "Europe"],
     )

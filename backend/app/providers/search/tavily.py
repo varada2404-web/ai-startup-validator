@@ -1,8 +1,9 @@
-﻿"""Async Tavily Search and Extract adapter using the official REST API."""
+"""Async Tavily Search and Extract adapter using the official REST API."""
 
 import asyncio
 import email.utils
 import random
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +27,17 @@ class TavilyProvider:
         self._config = config
         self._client = client
         self._owns_client = client is None
+        self._last_retry_count: ContextVar[int] = ContextVar(
+            f"tavily_async_retry_count_{id(self)}", default=0
+        )
+
+    @property
+    def last_retry_count(self) -> int:
+        return self._last_retry_count.get()
+
+    @property
+    def configured_timeout_seconds(self) -> float:
+        return float(self._config.tavily_timeout_seconds)
 
     async def search(
         self, query: str, category: ResearchCategory, round_number: int
@@ -132,7 +144,9 @@ class TavilyProvider:
         headers = {
             "Authorization": f"Bearer {self._config.tavily_api_key.get_secret_value()}"
         }
+        self._last_retry_count.set(0)
         for attempt in range(retries + 1):
+            self._last_retry_count.set(attempt)
             try:
                 async with asyncio.timeout(self._config.tavily_timeout_seconds):
                     async with client.stream(
@@ -149,21 +163,27 @@ class TavilyProvider:
                 if attempt < retries:
                     await self._backoff(attempt, None, stage)
                     continue
-                raise self._failure("timeout", "Tavily request timed out.", stage, True) from None
+                failure = self._failure("timeout", "Tavily request timed out.", stage, True)
+                failure.retry_count = attempt  # type: ignore[attr-defined]
+                raise failure from None
             except httpx.HTTPError:
                 if attempt < retries:
                     await self._backoff(attempt, None, stage)
                     continue
-                raise self._failure(
+                failure = self._failure(
                     "network_error", "Tavily could not be reached.", stage, True
-                ) from None
+                )
+                failure.retry_count = attempt  # type: ignore[attr-defined]
+                raise failure from None
 
             if status_code in {401, 403}:
-                raise self._failure(
+                failure = self._failure(
                     "authentication_failed",
                     "Tavily authentication failed. Check server settings.",
                     stage,
                 )
+                failure.retry_count = attempt  # type: ignore[attr-defined]
+                raise failure
             if status_code == 429 or status_code >= 500:
                 retryable = status_code == 429 or status_code >= 500
                 if retryable and attempt < retries:
@@ -177,11 +197,15 @@ class TavilyProvider:
                     if status_code == 429
                     else "Tavily is temporarily unavailable."
                 )
-                raise self._failure(code, message, stage, retryable)
+                failure = self._failure(code, message, stage, retryable)
+                failure.retry_count = attempt  # type: ignore[attr-defined]
+                raise failure
             if status_code >= 400:
-                raise self._failure(
+                failure = self._failure(
                     "request_rejected", "Tavily rejected the research request.", stage
                 )
+                failure.retry_count = attempt  # type: ignore[attr-defined]
+                raise failure
             try:
                 response = httpx.Response(
                     status_code=status_code,

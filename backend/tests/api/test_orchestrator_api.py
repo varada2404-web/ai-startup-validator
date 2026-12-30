@@ -12,6 +12,9 @@ from app.agents.market_analysis.schemas import (
     MarketAnalysisResponse,
     MarketAnalysisStatus,
     MarketOverview,
+    MarketSizeBreakdown,
+    MarketSizeEstimate,
+    MarketSizingMethod,
 )
 from app.agents.orchestrator.runner import SequentialAgentOrchestrator
 from app.main import app, get_sequential_agent_orchestrator
@@ -54,6 +57,24 @@ def _agent2_output(status_value: MarketAnalysisStatus) -> MarketAnalysisResponse
             business_model="B2B SaaS",
             target_geography=["India"],
             target_customer_segments=["Independent retailers"],
+        ),
+        market_size=MarketSizeBreakdown(
+            currency="USD",
+            tam=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
+            sam=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
+            som=MarketSizeEstimate(
+                value=None, method=MarketSizingMethod.UNAVAILABLE,
+                geography="India",
+                unavailable_reason="Fixture has no sizing evidence.",
+            ),
         ),
         evidence=[],
     )

@@ -16,6 +16,7 @@ from app.agents.web_search.idea_analyzer import IdeaAnalyzer, IdeaValidationErro
 from app.agents.web_search.query_planner import QueryPlanner, QueryPlanValidationError
 from app.main import app, get_gemini_provider, get_groq_provider
 from app.providers.gemini import (
+    GeminiEmptyResponseError,
     GeminiInvalidResponseError,
     GeminiProvider,
     GeminiRateLimitError,
@@ -33,12 +34,122 @@ from app.providers.groq import (
 )
 from app.providers.llm_router import (
     LLMAllProvidersFailedError,
+    LLMEmptyOutputError,
     LLMFallbackService,
+    LLMInvalidOutputError,
+    LLMMalformedJSONError,
+    LLMNonObjectJSONError,
+    LLMOutputValidationError,
+    _classify_error,
+    parse_json_object,
 )
 from app.schemas.idea import IdeaBrief, StartupIdeaInput
 from app.schemas.research import ResearchPlanResponse, ResearchQueryPlan
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "\n\t"])
+def test_structured_parser_classifies_empty_response_without_echoing_payload(raw):
+    with pytest.raises(LLMEmptyOutputError, match="response was empty") as exc_info:
+        parse_json_object(raw)
+    assert isinstance(exc_info.value, LLMInvalidOutputError)
+    assert not raw.strip() or raw not in str(exc_info.value)
+    assert _classify_error(exc_info.value) == "empty_output"
+
+
+@pytest.mark.parametrize("raw", ["{not json", "{"])
+def test_malformed_json_has_exact_invalid_json_classification(raw):
+    with pytest.raises(LLMMalformedJSONError) as exc_info:
+        parse_json_object(raw)
+    assert _classify_error(exc_info.value) == "invalid_json"
+
+
+@pytest.mark.parametrize("raw", ["[]", '"hello"', "123", "null"])
+def test_valid_non_object_json_has_exact_non_object_classification(raw):
+    with pytest.raises(LLMNonObjectJSONError) as exc_info:
+        parse_json_object(raw)
+    assert _classify_error(exc_info.value) == "non_object_json"
+
+
+def test_schema_validation_has_exact_validation_error_classification():
+    provider = _StubProvider(provider_name="gemini", model_name="test", raw_response="{}")
+    with pytest.raises(LLMOutputValidationError) as exc_info:
+        LLMFallbackService(primary_provider=provider, enable_fallback=False).generate_structured(
+            prompt="test", system_instruction=None, response_schema=IdeaBrief
+        )
+    assert _classify_error(exc_info.value) == "validation_error"
+
+
+def test_gemini_empty_provider_response_normalizes_at_router_boundary(monkeypatch):
+    client_stub = SimpleNamespace(
+        models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text="")),
+        close=lambda: None,
+    )
+    gemini = GeminiProvider(api_key="test-key", model="test-model")
+    monkeypatch.setattr(gemini, "_create_client", lambda: client_stub)
+    groq_stub = _StubProvider(
+        provider_name="groq",
+        model_name="test",
+        responses_by_schema={IdeaBrief: json.dumps(VALID_IDEA_BRIEF_DICT)},
+    )
+    service = LLMFallbackService(primary_provider=gemini, fallback_provider=groq_stub)
+    result = service.generate_structured(
+        prompt="test", system_instruction=None, response_schema=IdeaBrief
+    )
+    assert result.metadata.fallback_reason == "empty_output"
+    assert result.metadata.fallback_used is True
+
+
+def test_router_normalizes_gemini_empty_exception_with_original_cause(monkeypatch):
+    client_stub = SimpleNamespace(
+        models=SimpleNamespace(generate_content=lambda **_: SimpleNamespace(text=" \n")),
+        close=lambda: None,
+    )
+    gemini = GeminiProvider(api_key="test-key", model="test-model")
+    monkeypatch.setattr(gemini, "_create_client", lambda: client_stub)
+    service = LLMFallbackService(primary_provider=gemini, enable_fallback=False)
+    with pytest.raises(LLMEmptyOutputError) as exc_info:
+        service._invoke_and_validate(
+            gemini, prompt="test", system_instruction=None,
+            response_schema=IdeaBrief, temperature=0.2,
+        )
+    assert isinstance(exc_info.value.__cause__, GeminiEmptyResponseError)
+
+
+def test_empty_gemini_exception_is_only_classified_empty_for_specific_subtype():
+    assert _classify_error(GeminiEmptyResponseError("empty")) == "empty_output"
+    assert _classify_error(GeminiInvalidResponseError("unreadable")) == "invalid_output"
+
+
+def test_primary_empty_output_and_fallback_failure_preserve_both_classifications():
+    primary = _StubProvider(provider_name="gemini", model_name="test", raw_response=" ")
+    fallback = _StubProvider(
+        provider_name="groq", model_name="test", error=GroqUnavailableError("offline")
+    )
+    with pytest.raises(LLMAllProvidersFailedError) as exc_info:
+        service = LLMFallbackService(primary_provider=primary, fallback_provider=fallback)
+        service.generate_structured(
+            prompt="test", system_instruction=None, response_schema=IdeaBrief
+        )
+    assert exc_info.value.attempts == [
+        {"provider": "gemini", "error_type": "empty_output"},
+        {"provider": "groq", "error_type": "unavailable"},
+    ]
+
+
+def test_primary_malformed_json_and_fallback_malformed_json_preserve_both():
+    primary = _StubProvider(provider_name="gemini", model_name="test", raw_response="{")
+    fallback = _StubProvider(provider_name="groq", model_name="test", raw_response="{not json")
+    with pytest.raises(LLMInvalidOutputError) as exc_info:
+        service = LLMFallbackService(primary_provider=primary, fallback_provider=fallback)
+        service.generate_structured(
+            prompt="test", system_instruction=None, response_schema=IdeaBrief
+        )
+    assert exc_info.value.attempts == [
+        {"provider": "gemini", "error_type": "invalid_json"},
+        {"provider": "groq", "error_type": "invalid_json"},
+    ]
 
 SENTINEL_GEMINI_KEY = "AIza-SENTINEL-GEMINI-DO-NOT-LEAK-1111"
 SENTINEL_GROQ_KEY = "gsk_SENTINEL-GROQ-DO-NOT-LEAK-2222"
@@ -305,8 +416,9 @@ def test_endpoint_exposes_safe_fallback_metadata_headers_when_groq_recovers():
 @pytest.mark.parametrize(
     ("gemini_kwargs", "expected_reason"),
     [
-        ({"error": GeminiInvalidResponseError("Empty response")}, "invalid_output"),
-        ({"raw_response": "{not valid json"}, "invalid_output"),
+        ({"raw_response": ""}, "empty_output"),
+        ({"error": GeminiInvalidResponseError("Unreadable response")}, "invalid_output"),
+        ({"raw_response": "{not valid json"}, "invalid_json"),
         ({"raw_response": json.dumps({"problem": "Missing required fields"})}, "validation_error"),
     ],
 )

@@ -21,6 +21,14 @@ class RunStore:
                     payload TEXT NOT NULL
                 )"""
             )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS completed_evaluations (
+                    evaluation_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                )"""
+            )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5)
@@ -46,6 +54,37 @@ class RunStore:
         if row is None:
             return None
         return ValidationRun.model_validate_json(row["payload"])
+
+    def save_evaluation(
+        self,
+        *,
+        evaluation_id: str,
+        run_id: str,
+        payload_dict: dict,
+        created_at: str | None = None,
+    ) -> None:
+        """Persist a completed v2 FinalEvaluationResponse JSON payload for Agent 07 lookup."""
+        serialized = json.dumps(payload_dict, ensure_ascii=False)
+        timestamp = created_at or datetime.now(UTC).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """INSERT INTO completed_evaluations(evaluation_id, run_id, created_at, payload)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(evaluation_id) DO UPDATE SET
+                     run_id=excluded.run_id, payload=excluded.payload""",
+                (evaluation_id, run_id, timestamp, serialized),
+            )
+
+    def get_evaluation(self, evaluation_id: str) -> dict | None:
+        """Retrieve a persisted v2 evaluation JSON dict by evaluation_id or run_id."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT payload FROM completed_evaluations WHERE evaluation_id = ? OR run_id = ?",
+                (evaluation_id, evaluation_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["payload"])
 
     def mark_orphaned_runs_interrupted(self) -> int:
         with self._connect() as connection:

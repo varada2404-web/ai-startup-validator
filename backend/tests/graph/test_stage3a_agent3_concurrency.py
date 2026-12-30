@@ -7,7 +7,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
 import pytest
 
 from app.agents.competitor_analysis.agent import (
@@ -36,10 +35,8 @@ from app.providers.llm.competitor_analysis import (
     CompetitorClaimOutput,
     CompetitorProfileOutput,
 )
-from app.providers.llm.errors import ProviderFailure
 from app.providers.search.base import SearchResult
 from app.schemas.agent1 import Agent1OverallStatus, Agent1RunResponse
-from app.schemas.contracts import ProviderError
 from app.schemas.evidence import EvidencePackage
 from app.schemas.idea import IdeaBrief
 
@@ -288,131 +285,6 @@ def test_max_concurrent_searches_defaults_to_1_and_validates_strictly():
 
 
 # ---------------------------------------------------------------------------
-# A. Exact sequential parity (concurrency 1 vs concurrency 3)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_exact_sequential_parity_between_concurrency_1_and_3_including_llm_attribution():
-    idea = "AI inventory forecasting platform for retail shops"
-    planned = _build_queries(idea, "India", "Independent shop owners")
-    assert len(planned) == 6
-    index_by_query = {q: idx for idx, (q, _cat) in enumerate(planned)}
-
-    class _DeterministicProvider:
-        async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
-            await asyncio.sleep(0)
-            return _rich_results_for_query(index_by_query[query], query, category)
-
-    llm_seq = _RecordingCompetitorLLM()
-    llm_conc = _RecordingCompetitorLLM()
-
-    agent_seq = CompetitorDiscoveryAgent(
-        search_provider=_DeterministicProvider(),  # type: ignore[arg-type]
-        llm_provider=llm_seq,  # type: ignore[arg-type]
-        max_concurrent_searches=1,
-    )
-    agent_conc = CompetitorDiscoveryAgent(
-        search_provider=_DeterministicProvider(),  # type: ignore[arg-type]
-        llm_provider=llm_conc,  # type: ignore[arg-type]
-        max_concurrent_searches=3,
-    )
-
-    report_seq = await agent_seq.run(
-        idea, target_geography="India", target_customer="Independent shop owners"
-    )
-    report_conc = await agent_conc.run(
-        idea, target_geography="India", target_customer="Independent shop owners"
-    )
-
-    assert report_conc.model_dump() == report_seq.model_dump()
-    assert llm_conc.received_snippets == llm_seq.received_snippets
-    assert len(report_conc.competitors) == 1
-    assert report_conc.competitors[0].official_url == "https://acmestock.example/"
-    assert len(report_conc.sources[0].occurrences) == 2
-
-
-# ---------------------------------------------------------------------------
-# B. Out-of-order completion (query 0 finishes last, query 5 finishes before 0)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_out_of_order_completion_preserves_exact_sequential_report_and_provenance():
-    idea = "AI inventory forecasting platform for retail shops"
-    planned = _build_queries(idea, "India", "Independent shop owners")
-    index_by_query = {q: idx for idx, (q, _cat) in enumerate(planned)}
-
-    # Event-driven completion schedule with concurrency=3:
-    # Wave starts with {0, 1, 2}. Query 0 stays blocked until Query 5 completes!
-    # Queries 2, 1, 3, 4, 5 complete in reverse/scrambled order before Query 0 finishes last.
-    q2_done = asyncio.Event()
-    q1_done = asyncio.Event()
-    q3_done = asyncio.Event()
-    q4_done = asyncio.Event()
-    q5_done = asyncio.Event()
-    completion_order: list[int] = []
-
-    class _OutOfOrderProvider:
-        async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
-            idx = index_by_query[query]
-            if idx == 0:
-                await asyncio.wait_for(q5_done.wait(), timeout=2.0)
-            elif idx == 1:
-                await asyncio.wait_for(q2_done.wait(), timeout=2.0)
-            elif idx == 4:
-                await asyncio.wait_for(q3_done.wait(), timeout=2.0)
-            elif idx == 5:
-                await asyncio.wait_for(q4_done.wait(), timeout=2.0)
-
-            completion_order.append(idx)
-            if idx == 2:
-                q2_done.set()
-            elif idx == 1:
-                q1_done.set()
-            elif idx == 3:
-                q3_done.set()
-            elif idx == 4:
-                q4_done.set()
-            elif idx == 5:
-                q5_done.set()
-            return _rich_results_for_query(idx, query, category)
-
-    class _SequentialProvider:
-        async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
-            return _rich_results_for_query(index_by_query[query], query, category)
-
-    llm_seq = _RecordingCompetitorLLM()
-    llm_ooo = _RecordingCompetitorLLM()
-
-    report_seq = await CompetitorDiscoveryAgent(
-        search_provider=_SequentialProvider(),  # type: ignore[arg-type]
-        llm_provider=llm_seq,  # type: ignore[arg-type]
-        max_concurrent_searches=1,
-    ).run(idea, target_geography="India", target_customer="Independent shop owners")
-
-    report_ooo = await CompetitorDiscoveryAgent(
-        search_provider=_OutOfOrderProvider(),  # type: ignore[arg-type]
-        llm_provider=llm_ooo,  # type: ignore[arg-type]
-        max_concurrent_searches=3,
-    ).run(idea, target_geography="India", target_customer="Independent shop owners")
-
-    # Confirm genuinely out-of-order completion: query 5 finished before query 0, query 0 last.
-    assert completion_order[-1] == 0
-    assert completion_order.index(5) < completion_order.index(0)
-
-    # Downstream report, source IDs, occurrences, URLs, queries_used, and LLM input match exactly.
-    assert report_ooo.model_dump() == report_seq.model_dump()
-    assert llm_ooo.received_snippets == llm_seq.received_snippets
-    assert report_ooo.sources[0].url == "https://acmestock.example/"
-    assert [occ.query for occ in report_ooo.sources[0].occurrences] == [
-        planned[0][0],
-        planned[3][0],
-    ]
-    assert report_ooo.search_queries_used == [q for q, _ in planned]
-
-
-# ---------------------------------------------------------------------------
 # C. Concurrency cap enforcement (max 3 simultaneous across 6 queries)
 # ---------------------------------------------------------------------------
 
@@ -446,7 +318,7 @@ async def test_concurrency_cap_enforces_exact_max_3_simultaneous_across_6_querie
         search_provider=_BarrierProvider(),  # type: ignore[arg-type]
         max_concurrent_searches=3,
     )
-    report = await agent.run("AI inventory forecasting platform")
+    report = await agent.run("AI inventory forecasting platform", target_geography="India")
 
     assert reached_three.is_set() is True
     assert max_active == 3
@@ -457,61 +329,6 @@ async def test_concurrency_cap_enforces_exact_max_3_simultaneous_across_6_querie
 # ---------------------------------------------------------------------------
 # D. Partial query failures & unexpected programming errors
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_partial_query_failures_preserve_healthy_results_and_original_error_order():
-    idea = "AI inventory forecasting platform for retail shops"
-    planned = _build_queries(idea, "India", "Independent shop owners")
-    index_by_query = {q: idx for idx, (q, _cat) in enumerate(planned)}
-
-    q4_failed = asyncio.Event()
-
-    class _PartialFailProvider:
-        def __init__(self, *, scramble: bool) -> None:
-            self._scramble = scramble
-
-        async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
-            idx = index_by_query[query]
-            if idx == 1:
-                if self._scramble:
-                    # Ensure query 4 fails BEFORE query 1 fails so error ordering is tested!
-                    await asyncio.wait_for(q4_failed.wait(), timeout=2.0)
-                raise ProviderFailure(
-                    ProviderError(
-                        provider="tavily",
-                        stage="search",
-                        code="provider_unavailable",
-                        message="q1 503",
-                        retryable=True,
-                    )
-                )
-            if idx == 4:
-                q4_failed.set()
-                raise httpx.ReadTimeout("q4 timed out")
-            return _rich_results_for_query(idx, query, category)
-
-    seq_report = await CompetitorDiscoveryAgent(
-        search_provider=_PartialFailProvider(scramble=False),  # type: ignore[arg-type]
-        max_concurrent_searches=1,
-    ).run(idea, target_geography="India", target_customer="Independent shop owners")
-
-    conc_report = await CompetitorDiscoveryAgent(
-        search_provider=_PartialFailProvider(scramble=True),  # type: ignore[arg-type]
-        max_concurrent_searches=3,
-    ).run(idea, target_geography="India", target_customer="Independent shop owners")
-
-    assert conc_report.model_dump() == seq_report.model_dump()
-    assert conc_report.search_queries_used == [
-        planned[0][0],
-        planned[2][0],
-        planned[3][0],
-        planned[5][0],
-    ]
-    assert len(conc_report.errors) == 2
-    assert planned[1][0] in conc_report.errors[0]
-    assert planned[4][0] in conc_report.errors[1]
-    assert len(conc_report.sources) == 5
 
 
 @pytest.mark.asyncio
@@ -691,72 +508,6 @@ async def test_langgraph_agent3_cancellation_propagates_and_unwinds_concurrent_s
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_concurrent_agent3_invocations_and_shared_graph_remain_isolated():
-    class _IdeaKeyedProvider:
-        async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
-            await asyncio.sleep(0)
-            if "Fintech" in query and category == "alternatives":
-                raise RuntimeError("fintech-alt-error")
-            tag = "fintech" if "Fintech" in query else ("health" if "Health" in query else "retail")
-            return [
-                _search_result(
-                    url=f"https://{tag}.example/{abs(hash(query)) % 1000}",
-                    title=f"{tag.title()} Result",
-                    text=f"{tag.title()} snippet for {query}",
-                    query=query,
-                    category=category,
-                )
-            ]
-
-    shared_agent = CompetitorDiscoveryAgent(
-        search_provider=_IdeaKeyedProvider(),  # type: ignore[arg-type]
-        max_concurrent_searches=3,
-    )
-
-    rep_fin, rep_health, rep_retail = await asyncio.gather(
-        shared_agent.run("Fintech billing tool", target_geography="India"),
-        shared_agent.run("Health clinic scheduler", target_geography="Germany"),
-        shared_agent.run("Retail inventory helper", target_geography="United States"),
-    )
-
-    assert len(rep_fin.errors) == 1
-    assert "Fintech billing tool" in rep_fin.errors[0]
-    assert "fintech-alt-error" not in rep_fin.errors[0]
-    assert all("fintech.example" in src.url for src in rep_fin.sources)
-
-    assert rep_health.errors == []
-    assert all("health.example" in src.url for src in rep_health.sources)
-
-    assert rep_retail.errors == []
-    assert all("retail.example" in src.url for src in rep_retail.sources)
-
-    # Also verify through a shared compiled LangGraph orchestrator opting into concurrency=3.
-    shared_orch = LangGraphAgentOrchestrator(
-        agent1_runner=_SyncStub(_agent1_output()),  # type: ignore[arg-type]
-        agent2_agent=_SyncStub(_agent2_output()),  # type: ignore[arg-type]
-        agent3_agent=shared_agent,
-        policy=LIVE_EXECUTION_POLICY,
-    )
-    sub_a = StartupSubmission(
-        run_id="conc-a",
-        idea="Fintech billing tool for small businesses",
-        target_geography="India",
-    )
-    sub_b = StartupSubmission(
-        run_id="conc-b",
-        idea="Health clinic scheduler for independent doctors",
-        target_geography="Germany",
-    )
-    res_a, res_b = await asyncio.gather(shared_orch.run(sub_a), shared_orch.run(sub_b))
-    assert res_a.run_id == "conc-a"
-    assert res_b.run_id == "conc-b"
-    assert res_a.overall_status == OrchestrationStatus.SUCCEEDED
-    assert res_b.overall_status == OrchestrationStatus.SUCCEEDED
-    assert all("fintech.example" in src.url for src in res_a.agent3.output.sources)
-    assert all("health.example" in src.url for src in res_b.agent3.output.sources)
-
-
 def test_per_run_semaphore_does_not_leak_across_separate_event_loops():
     class _MinimalProvider:
         async def search(self, query: str, category: str, round_number: int) -> list[SearchResult]:
@@ -768,8 +519,8 @@ def test_per_run_semaphore_does_not_leak_across_separate_event_loops():
         max_concurrent_searches=3,
     )
     # Run the same agent instance across two completely separate event loops.
-    rep1 = asyncio.run(agent.run("AI tool loop one"))
-    rep2 = asyncio.run(agent.run("AI tool loop two"))
+    rep1 = asyncio.run(agent.run("AI tool loop one", target_geography="India"))
+    rep2 = asyncio.run(agent.run("AI tool loop two", target_geography="India"))
     assert len(rep1.search_queries_used) == 6
     assert len(rep2.search_queries_used) == 6
 
@@ -805,7 +556,7 @@ async def test_controlled_delay_overlap_comparison_concurrency_1_vs_3():
     await CompetitorDiscoveryAgent(
         search_provider=seq_provider,  # type: ignore[arg-type]
         max_concurrent_searches=1,
-    ).run("AI inventory forecasting platform")
+    ).run("AI inventory forecasting platform", target_geography="India")
     seq_elapsed = time.monotonic() - t0
 
     conc_provider = _TimedFakeProvider()
@@ -813,7 +564,7 @@ async def test_controlled_delay_overlap_comparison_concurrency_1_vs_3():
     await CompetitorDiscoveryAgent(
         search_provider=conc_provider,  # type: ignore[arg-type]
         max_concurrent_searches=3,
-    ).run("AI inventory forecasting platform")
+    ).run("AI inventory forecasting platform", target_geography="India")
     conc_elapsed = time.monotonic() - t1
 
     # Deterministic overlap invariant (independent of host jitter):

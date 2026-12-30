@@ -1,11 +1,15 @@
 """Public schemas for evidence-grounded competitor analysis."""
 
 import re
+from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter, model_validator
+
+from app.providers.llm_router import LLMProviderAttemptDetail
+from app.schemas.diagnostics import ResearchOperationDiagnostic
 
 _HTTP_URL_ADAPTER = TypeAdapter(AnyHttpUrl)
 
@@ -34,10 +38,14 @@ CompetitorType = Literal["direct", "indirect", "substitute", "unknown"]
 
 
 class SourceOccurrence(BaseModel):
-    """One unique query/category retrieval; occurrence order follows retrieval order."""
+    """One query/category retrieval and its optional provider metadata."""
 
     query: str = ""
     category: str = ""
+    published_at: datetime | None = None
+    retrieved_at: datetime | None = None
+    provider_score: float | None = None
+    provider_metadata: dict[str, str | int | float | bool | None] | None = None
 
 
 class EvidenceSource(BaseModel):
@@ -56,6 +64,10 @@ class EvidenceSource(BaseModel):
     )
     text: str = ""
     occurrences: list[SourceOccurrence] = Field(default_factory=list)
+    published_at: datetime | None = None
+    retrieved_at: datetime | None = None
+    provider_score: float | None = None
+    provider_metadata: dict[str, str | int | float | bool | None] | None = None
 
 
 class SourceExcerpt(BaseModel):
@@ -262,11 +274,77 @@ class CompetitorProfile(BaseModel):
         return self
 
 
+RejectionClassification = Literal[
+    "not_a_competitor",
+    "insufficient_evidence",
+    "unverified_candidate",
+]
+
+
+class RejectedCompetitorDiagnostic(BaseModel):
+    """Structured record explaining why a discovered candidate was not promoted to a profile."""
+
+    name: str = Field(..., min_length=1, max_length=200)
+    rejection_classification: RejectionClassification
+    reason: str = Field(..., min_length=1, max_length=240)
+    source_ids: list[str] = Field(default_factory=list)
+
+
+class CompetitorAnalysisDiagnostics(BaseModel):
+    """Concise operational diagnostics; contains no provider payload or secrets."""
+
+    analysis_status: Literal["not_configured", "not_started", "failed", "completed"] = "not_started"
+    analysis_call_started: bool = False
+    analysis_call_completed: bool = False
+    failure_category: str | None = None
+    failure_phase: str | None = None
+    failure_exception_type: str | None = None
+    queries_generated: list[str] = Field(default_factory=list)
+    queries_executed: int = Field(default=0, ge=0)
+    search_failures: int = Field(default=0, ge=0)
+    sources_collected: int = Field(default=0, ge=0)
+    agent1_leads_considered: list[str] = Field(default_factory=list)
+    candidates_discovered: list[str] = Field(default_factory=list)
+    candidates_independently_verified: list[str] = Field(default_factory=list)
+    rejected_candidates_detail: list[RejectedCompetitorDiagnostic] = Field(default_factory=list)
+    proposed_competitor_candidates: int = Field(default=0, ge=0)
+    rejected_competitor_candidates: int = Field(default=0, ge=0)
+    accepted_competitor_profiles: int = Field(default=0, ge=0)
+    accepted_market_gaps: int = Field(default=0, ge=0)
+    rejection_counts: dict[str, int] = Field(default_factory=dict)
+    provider_failures: list[str] = Field(default_factory=list)
+    provider_attempts: list[LLMProviderAttemptDetail] = Field(default_factory=list)
+    final_degradation_reason: str | None = None
+    search_operations: list[ResearchOperationDiagnostic] = Field(default_factory=list)
+
+
+class CandidateCompetitorAlternative(BaseModel):
+    """Traceable possible alternative or inferred competitor retained separately.
+
+    Prevents strict offering-excerpt rules from silently discarding real players
+    mentioned in retrieved sources, while clearly distinguishing them from
+    fully source-attributed `CompetitorProfile` entries.
+    """
+
+    name: str = Field(..., min_length=1, max_length=200)
+    candidate_category: Literal["potential", "adjacent"] = "potential"
+    competitor_type: CompetitorType = "unknown"
+    website: str | None = None
+    evidence_classification: Literal["partially_supported", "inferred", "unverified"] = "inferred"
+    classification_basis: str = ""
+    retention_reason: str = ""
+    verification_limitations: list[str] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    supporting_excerpt: str = ""
+
+
 class CompetitorReport(BaseModel):
     """Full output with explicit evidence state and retrievable source references."""
 
     idea: str
     competitors: list[CompetitorProfile] = Field(default_factory=list)
+    candidate_alternatives: list[CandidateCompetitorAlternative] = Field(default_factory=list)
     gap_analysis: list[str] = Field(default_factory=list)
     market_gap_claims: list[EvidenceClaim] = Field(default_factory=list)
     summary: str = ""
@@ -279,6 +357,9 @@ class CompetitorReport(BaseModel):
     search_status: CompetitorSearchStatus = CompetitorSearchStatus.UNKNOWN
     unavailable_information: list[str] = Field(default_factory=list)
     unsupported_claims_count: int = Field(default=0, ge=0)
+    diagnostics: CompetitorAnalysisDiagnostics = Field(
+        default_factory=CompetitorAnalysisDiagnostics
+    )
 
     @model_validator(mode="after")
     def validate_report_sources(self) -> "CompetitorReport":
@@ -425,11 +506,11 @@ def _affirmative_entity_patterns(name: str) -> tuple[str, ...]:
     role = (
         r"(?:(?:an?|the)\s+)?(?:[\w-]+\s+){0,3}"
         r"(?:company|business|provider|manufacturer|vendor|supplier|platform|startup|"
-        r"brand|corporation|organization|firm)\b"
+        r"brand|corporation|organization|firm|chain|franchise|marketplace|operator|network)\b"
     )
     actions = (
         r"(?:provides|offers|manufactures|makes|builds|designs|creates|"
-        r"develops|produces|operates|sells|supplies)"
+        r"develops|produces|operates|sells|supplies|delivers|runs)"
     )
     # Match a product-kind head noun, not arbitrary objects of an action verb.
     # Attribution/quotation connectors are excluded so e.g. "provides a quote
@@ -440,7 +521,8 @@ def _affirmative_entity_patterns(name: str) -> tuple[str, ...]:
         r"article|report|claim|description)\b)"
         r"(?:(?!\b(?:about|regarding|concerning|quoting|mentioning|describing)\b)"
         r"[\w-]+\s+){0,5}"
-        r"(?:software|platform|product|service|solution|system|tool|application|"
+        r"(?:software|platform|product|products|service|services|solution|solutions|"
+        r"system|tool|application|app|marketplace|delivery|subscriptions|booking|"
         r"feature|capability|forecasting|analytics)\b"
     )
     return (

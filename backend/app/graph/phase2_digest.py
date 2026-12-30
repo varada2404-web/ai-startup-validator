@@ -52,6 +52,7 @@ DEFAULT_MAX_SNIPPETS_PER_SOURCE = 1
 
 _MIN_CLAIMS_FLOOR = 6
 _MIN_SOURCES_FLOOR = 6
+_MIN_NUMERIC_FACTS_FLOOR = 6
 
 _VALID_PROFILES: frozenset[str] = frozenset(
     {"swot_risk", "mvp_recommendation", "gtm_strategy"}
@@ -79,57 +80,67 @@ _CONFLICT_TYPE_PRIORITY: dict[str, int] = {
     "numeric_divergence": 0,
     "reported_discrepancy": 1,
     "non_comparable_scope": 2,
+    "unknown_comparability": 3,
 }
 
 # Distinct relevance profiles for the three Phase 2 strategic agents.
 _CLAIM_RELEVANCE_BY_PROFILE: dict[DigestAgentProfile, dict[str, int]] = {
     "swot_risk": {
-        "competitor_weakness": 0,
-        "competitor_strength": 1,
-        "market_gap": 2,
-        "customer_pain_point": 3,
-        "demand_signal": 4,
-        "market_trend": 5,
-        "competitor_offering": 6,
-        "competitor_identity": 7,
-        "competitor_classification": 8,
-        "market_size": 9,
-        "market_growth": 10,
-        "customer_segment": 11,
-        "industry_opportunity": 12,
-        "geographic_opportunity": 13,
+        "regulatory_risk": 0,
+        "adoption_barrier": 1,
+        "strategic_threat": 2,
+        "competitor_weakness": 3,
+        "competitor_strength": 4,
+        "market_gap": 5,
+        "customer_pain_point": 6,
+        "demand_signal": 7,
+        "pricing_benchmark": 8,
+        "market_trend": 9,
+        "competitor_offering": 10,
+        "competitor_identity": 11,
+        "competitor_classification": 12,
+        "market_size": 13,
+        "market_growth": 14,
+        "customer_segment": 15,
+        "industry_opportunity": 16,
+        "geographic_opportunity": 17,
     },
     "mvp_recommendation": {
         "customer_pain_point": 0,
-        "customer_segment": 1,
-        "demand_signal": 2,
-        "market_gap": 3,
-        "competitor_weakness": 4,
-        "competitor_offering": 5,
-        "competitor_identity": 6,
-        "market_trend": 7,
-        "industry_opportunity": 8,
-        "geographic_opportunity": 9,
-        "market_size": 10,
-        "market_growth": 11,
-        "competitor_strength": 12,
-        "competitor_classification": 13,
+        "technical_feasibility": 1,
+        "customer_segment": 2,
+        "demand_signal": 3,
+        "pricing_benchmark": 4,
+        "market_gap": 5,
+        "competitor_weakness": 6,
+        "competitor_offering": 7,
+        "competitor_identity": 8,
+        "market_trend": 9,
+        "industry_opportunity": 10,
+        "geographic_opportunity": 11,
+        "market_size": 12,
+        "market_growth": 13,
+        "competitor_strength": 14,
+        "competitor_classification": 15,
     },
     "gtm_strategy": {
-        "customer_segment": 0,
-        "customer_pain_point": 1,
-        "demand_signal": 2,
-        "geographic_opportunity": 3,
-        "competitor_offering": 4,
-        "competitor_identity": 5,
-        "competitor_strength": 6,
-        "competitor_weakness": 7,
-        "market_gap": 8,
-        "market_size": 9,
-        "market_growth": 10,
-        "market_trend": 11,
-        "industry_opportunity": 12,
-        "competitor_classification": 13,
+        "gtm_channel": 0,
+        "pricing_benchmark": 1,
+        "partnership_or_distribution": 2,
+        "customer_segment": 3,
+        "customer_pain_point": 4,
+        "demand_signal": 5,
+        "geographic_opportunity": 6,
+        "competitor_offering": 7,
+        "competitor_identity": 8,
+        "competitor_strength": 9,
+        "competitor_weakness": 10,
+        "market_gap": 11,
+        "market_size": 12,
+        "market_growth": 13,
+        "market_trend": 14,
+        "industry_opportunity": 15,
+        "competitor_classification": 16,
     },
 }
 
@@ -140,23 +151,32 @@ _METRIC_RELEVANCE_BY_PROFILE: dict[DigestAgentProfile, dict[NumericMetricType, i
         NumericMetricType.HISTORICAL_GROWTH: 2,
         NumericMetricType.MARKET_SHARE: 3,
         NumericMetricType.SPENDING_OR_ARPU: 4,
-        NumericMetricType.CUSTOMER_COUNT: 5,
+        NumericMetricType.SUBSCRIPTION_PRICE: 5,
+        NumericMetricType.WILLINGNESS_TO_PAY: 6,
+        NumericMetricType.ONE_TIME_LICENSE_FEE: 7,
+        NumericMetricType.CUSTOMER_COUNT: 8,
     },
     "mvp_recommendation": {
         NumericMetricType.CUSTOMER_COUNT: 0,
         NumericMetricType.SPENDING_OR_ARPU: 1,
-        NumericMetricType.MARKET_SIZE: 2,
-        NumericMetricType.CAGR: 3,
-        NumericMetricType.HISTORICAL_GROWTH: 4,
-        NumericMetricType.MARKET_SHARE: 5,
+        NumericMetricType.SUBSCRIPTION_PRICE: 2,
+        NumericMetricType.WILLINGNESS_TO_PAY: 3,
+        NumericMetricType.ONE_TIME_LICENSE_FEE: 4,
+        NumericMetricType.MARKET_SIZE: 5,
+        NumericMetricType.CAGR: 6,
+        NumericMetricType.HISTORICAL_GROWTH: 7,
+        NumericMetricType.MARKET_SHARE: 8,
     },
     "gtm_strategy": {
-        NumericMetricType.SPENDING_OR_ARPU: 0,
-        NumericMetricType.CUSTOMER_COUNT: 1,
-        NumericMetricType.MARKET_SHARE: 2,
-        NumericMetricType.MARKET_SIZE: 3,
-        NumericMetricType.CAGR: 4,
-        NumericMetricType.HISTORICAL_GROWTH: 5,
+        NumericMetricType.SUBSCRIPTION_PRICE: 0,
+        NumericMetricType.WILLINGNESS_TO_PAY: 1,
+        NumericMetricType.SPENDING_OR_ARPU: 2,
+        NumericMetricType.ONE_TIME_LICENSE_FEE: 3,
+        NumericMetricType.CUSTOMER_COUNT: 4,
+        NumericMetricType.MARKET_SHARE: 5,
+        NumericMetricType.MARKET_SIZE: 6,
+        NumericMetricType.CAGR: 7,
+        NumericMetricType.HISTORICAL_GROWTH: 8,
     },
 }
 
@@ -199,8 +219,15 @@ DEFAULT_PHASE2_DIGEST_BUDGET = Phase2DigestBudget()
 
 
 def serialize_phase2_digest(digest: Mapping[str, Any]) -> str:
-    """Serialize a Phase 2 digest deterministically as compact JSON (no indent bloat)."""
-    return json.dumps(digest, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    """Serialize a Phase 2 digest deterministically as compact JSON with safe sentinel escaping.
+
+    Escapes literal `<<<` and `>>>` sequences as JSON Unicode escapes (`\\u003c` /
+    `\\u003e`) so untrusted source text cannot break out of outer prompt delimiter
+    fences (`<<<PHASE1_RESEARCH_DIGEST_START>>>` / `<<<PHASE1_RESEARCH_DIGEST_END>>>`)
+    while decoding identically via `json.loads()` without altering evidence text.
+    """
+    raw = json.dumps(digest, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return raw.replace("<<<", "\\u003c\\u003c\\u003c").replace(">>>", "\\u003e\\u003e\\u003e")
 
 
 def _truncate_text(text: str, limit: int) -> tuple[str, bool]:
@@ -459,6 +486,8 @@ def _serialize_claim(
         "claim_id": claim.claim_id,
         "category": claim.category,
         "epistemic_type": claim.epistemic_type,
+        "direct_evidence_eligible": claim.epistemic_type
+        in ("source_attributed", "extracted_fact"),
         "originating_agents": list(claim.originating_agents),
         "canonical_source_ids": list(claim.canonical_source_ids),
         "text": bounded_text,
@@ -626,7 +655,14 @@ def _select_sources(
     represented_agents: set[str] = {
         agent for src in selected for agent in src.contributing_agents
     }
-    for target_agent in ("agent1", "agent3", "agent2"):
+    for target_agent in (
+        "agent1",
+        "agent3",
+        "agent2",
+        "swot_risk",
+        "mvp_recommendation",
+        "gtm_strategy",
+    ):
         if len(selected) >= max_sources:
             break
         if target_agent in represented_agents:
@@ -697,25 +733,58 @@ def _rank_unrepresented_numeric_facts(
     conflict_claim_ids: set[str],
     conflict_source_ids: set[str],
 ) -> list[AggregatedNumericFact]:
+    """Rank unrepresented numeric facts with metric-type diversity before backfill.
+
+    Ensures high-volume categories (e.g., 20 market-size figures) do not crowd out
+    pricing, customer-count, or growth figures that appear later in the input.
+    """
+    if not unrepresented:
+        return []
     metric_rank = _METRIC_RELEVANCE_BY_PROFILE[profile]
     indexed = list(enumerate(unrepresented))
-    indexed.sort(
-        key=lambda pair: (
-            0
-            if (
-                (pair[1].claim_id and pair[1].claim_id in conflict_claim_ids)
-                or (
-                    pair[1].canonical_source_id
-                    and pair[1].canonical_source_id in conflict_source_ids
-                )
-            )
-            else 1,
-            metric_rank.get(pair[1].fact.metric_type, 99),
-            0 if pair[1].canonical_source_id else 1,
-            pair[0],
+
+    def _fact_sort_key(pair: tuple[int, AggregatedNumericFact]) -> tuple[int, int, int, int]:
+        idx, nf = pair
+        in_conflict = bool(
+            (nf.claim_id and nf.claim_id in conflict_claim_ids)
+            or (nf.canonical_source_id and nf.canonical_source_id in conflict_source_ids)
         )
+        return (
+            metric_rank.get(nf.fact.metric_type, 99),
+            0 if nf.canonical_source_id else 1,
+            0 if in_conflict else 1,
+            idx,
+        )
+
+    by_metric: dict[NumericMetricType, list[tuple[int, AggregatedNumericFact]]] = {}
+    for pair in sorted(indexed, key=_fact_sort_key):
+        by_metric.setdefault(pair[1].fact.metric_type, []).append(pair)
+
+    ordered_metrics = sorted(
+        by_metric.keys(),
+        key=lambda m: (metric_rank.get(m, 99), by_metric[m][0][0]),
     )
-    return [nf for _, nf in indexed]
+
+    ordered_pairs: list[tuple[int, AggregatedNumericFact]] = []
+    chosen_indices: set[int] = set()
+
+    # Pass 1: round-robin diversity across distinct metric types (up to 2 rounds).
+    for round_idx in range(2):
+        for metric_type in ordered_metrics:
+            bucket = by_metric[metric_type]
+            if round_idx < len(bucket):
+                pair = bucket[round_idx]
+                if pair[0] not in chosen_indices:
+                    chosen_indices.add(pair[0])
+                    ordered_pairs.append(pair)
+
+    # Pass 2: backfill remaining facts by profile relevance and source grounding.
+    for pair in sorted(indexed, key=_fact_sort_key):
+        if pair[0] not in chosen_indices:
+            chosen_indices.add(pair[0])
+            ordered_pairs.append(pair)
+
+    return [nf for _, nf in ordered_pairs]
 
 
 def _partition_numeric_facts(
@@ -907,6 +976,14 @@ def _assemble_digest_dict(
             "omitted_positions": omitted_conflict_positions_total,
         },
     }
+    if len(selected_claims) < total_claims:
+        selected_claim_ids = {c.claim_id for c in selected_claims}
+        omitted_by_cat: dict[str, int] = {}
+        for c in bundle.claims:
+            if c.claim_id not in selected_claim_ids:
+                omitted_by_cat[c.category] = omitted_by_cat.get(c.category, 0) + 1
+        digest_coverage["claims"]["omitted_categories"] = dict(sorted(omitted_by_cat.items()))
+        digest_coverage["claims"]["omission_reason"] = "digest_claim_or_char_budget"
     if omitted_numeric_facts:
         digest_coverage["numeric_facts"]["omission_reasons"] = _dedupe_preserve_order(
             numeric_fact_omission_reasons
@@ -934,7 +1011,7 @@ def _assemble_digest_dict(
             research_input.shared_context.business_model_hypothesis
         )
 
-    return {
+    digest_dict: dict[str, Any] = {
         "startup_context": startup_context,
         "research_coverage": {
             "readiness_level": readiness.readiness_level,
@@ -968,6 +1045,95 @@ def _assemble_digest_dict(
         "digest_coverage": digest_coverage,
         "digest_truncation_notes": truncation_notes,
     }
+    if bundle.market_size_breakdown is not None:
+        msb = bundle.market_size_breakdown
+        sizing_summary: dict[str, Any] = {}
+        if msb.currency:
+            sizing_summary["currency"] = msb.currency
+        for tier_name, est in (("tam", msb.tam), ("sam", msb.sam), ("som", msb.som)):
+            if est is None:
+                continue
+            if est.value is not None:
+                sizing_summary[tier_name] = {
+                    "value": est.value,
+                    "unit": est.unit,
+                    "currency": est.currency or msb.currency,
+                    "geography": est.geography,
+                    "method": est.method.value,
+                    "source_ids": list(est.source_ids),
+                }
+            elif est.unavailable_reason:
+                sizing_summary[tier_name] = {
+                    "status": "unavailable",
+                    "reason": _truncate_text(est.unavailable_reason, 160)[0],
+                }
+        if sizing_summary:
+            digest_dict["market_sizing_summary"] = sizing_summary
+    if profile == "gtm_strategy":
+        pricing_metrics = {
+            NumericMetricType.SPENDING_OR_ARPU,
+            NumericMetricType.SUBSCRIPTION_PRICE,
+            NumericMetricType.WILLINGNESS_TO_PAY,
+            NumericMetricType.ONE_TIME_LICENSE_FEE,
+        }
+        sources_by_id = {s.canonical_source_id: s for s in bundle.canonical_sources}
+        pricing_items: list[dict[str, Any]] = []
+        seen_pricing_keys: set[tuple[str | None, float, str, str | None]] = set()
+        for nf in bundle.numeric_facts:
+            if nf.fact.metric_type not in pricing_metrics:
+                continue
+            pkey = (nf.canonical_source_id, round(nf.fact.value, 6), nf.fact.unit, nf.fact.currency)
+            if pkey in seen_pricing_keys:
+                continue
+            seen_pricing_keys.add(pkey)
+            src = sources_by_id.get(nf.canonical_source_id or "")
+            unit_lower = (nf.fact.unit or "").strip().lower()
+            if unit_lower == "currency_per_month":
+                period = "monthly"
+            elif unit_lower == "currency_per_year":
+                period = "annual"
+            elif (
+                nf.fact.metric_type == NumericMetricType.ONE_TIME_LICENSE_FEE
+                or unit_lower in {"one_time", "one-time", "currency_one_time"}
+            ):
+                period = "one_time"
+            else:
+                period = "unspecified"
+            entry: dict[str, Any] = {
+                "canonical_source_id": nf.canonical_source_id,
+                "original_source_id": nf.original_source_id,
+                "source_url": src.url if src is not None else None,
+                "product_or_service": src.title if src is not None else None,
+                "price_amount": nf.fact.value,
+                "currency": nf.fact.currency or "unspecified",
+                "unit": nf.fact.unit,
+                "pricing_period": period,
+                "geography": nf.fact.geography,
+                "explicit_or_inferred": "explicit",
+                "excerpt": _truncate_text(nf.fact.raw_excerpt, max_snippet_chars)[0],
+            }
+            if period == "monthly" and nf.fact.currency:
+                entry["annualized_amount"] = round(nf.fact.value * 12.0, 2)
+            pricing_items.append(entry)
+        if pricing_items:
+            pricing_payload: dict[str, Any] = {
+                "status": "available",
+                "items": pricing_items[:12],
+            }
+            if len(pricing_items) > 12:
+                pricing_payload["omitted_items_count"] = len(pricing_items) - 12
+            digest_dict["pricing_evidence"] = pricing_payload
+        else:
+            digest_dict["pricing_evidence"] = {
+                "status": "unavailable",
+                "items": [],
+                "note": (
+                    "No sourced pricing benchmarks were retrieved in Phase 1; "
+                    "explicitly state pricing evidence is unavailable and label "
+                    "any proposed pricing tiers as hypotheses."
+                ),
+            }
+    return digest_dict
 
 
 def _drop_one_unreferenced_source(
@@ -1082,19 +1248,10 @@ def build_phase2_research_digest(
 
     # Deterministic, balanced budget-guardrail stages:
     # Never drop conflict records, never drop conflict source_ids, never mutate IDs,
-    # and never starve claims/sources below healthy diversity floors.
+    # and protect healthy diversity floors across claims, sources, and numeric facts.
 
-    # Stage 1: Trim least-relevant unrepresented numeric facts until within budget.
-    while selected_numeric_facts and (
-        len(serialize_phase2_digest(digest)) > budget.max_digest_chars
-    ):
-        omitted_numeric_facts.append(selected_numeric_facts.pop())
-        if "digest_char_budget_exceeded" not in numeric_omission_reasons:
-            numeric_omission_reasons.append("digest_char_budget_exceeded")
-        digest = _build()
-
-    # Stage 2: Compact secondary snippets (to 1/source) and non_comparable_scope positions
-    # (to min/max 2 representatives, keeping all source_ids and numeric_divergence at max 4).
+    # Stage 1: Compact secondary snippets (to 1/source) and non_comparable_scope positions
+    # FIRST (keeping all source_ids and numeric_divergence at max 4) before dropping facts.
     if snippets_per_source > 1 and (
         len(serialize_phase2_digest(digest)) > budget.max_digest_chars
     ):
@@ -1107,6 +1264,18 @@ def build_phase2_research_digest(
         and len(serialize_phase2_digest(digest)) > budget.max_digest_chars
     ):
         compact_non_comparable = True
+        digest = _build()
+
+    # Stage 2: Trim least-relevant unrepresented numeric facts down to a protected floor
+    # so high-value diverse metrics (market size, pricing, customer count, growth) survive.
+    min_numeric_floor = min(_MIN_NUMERIC_FACTS_FLOOR, len(selected_numeric_facts))
+    while (
+        len(selected_numeric_facts) > min_numeric_floor
+        and len(serialize_phase2_digest(digest)) > budget.max_digest_chars
+    ):
+        omitted_numeric_facts.append(selected_numeric_facts.pop())
+        if "digest_char_budget_exceeded" not in numeric_omission_reasons:
+            numeric_omission_reasons.append("digest_char_budget_exceeded")
         digest = _build()
 
     # Stage 3: Conservatively tighten excerpt bounds before dropping claims/sources
@@ -1188,6 +1357,16 @@ def build_phase2_research_digest(
     ):
         snippet_chars = min(snippet_chars, 120)
         claim_chars = min(claim_chars, 140)
+        digest = _build()
+
+    # Stage 7: Only after excerpt tightening and claim/source floor balancing, trim any
+    # remaining numeric facts below the floor if still above budget.
+    while selected_numeric_facts and (
+        len(serialize_phase2_digest(digest)) > budget.max_digest_chars
+    ):
+        omitted_numeric_facts.append(selected_numeric_facts.pop())
+        if "digest_char_budget_exceeded" not in numeric_omission_reasons:
+            numeric_omission_reasons.append("digest_char_budget_exceeded")
         digest = _build()
 
     actual_len = len(serialize_phase2_digest(digest))

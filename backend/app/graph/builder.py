@@ -39,6 +39,11 @@ from app.graph.routing import (
     route_after_agent2,
 )
 from app.graph.state import OrchestrationGraphState, create_initial_state
+from app.providers.llm_budget import (
+    current_llm_deadline,
+    reset_current_llm_deadline,
+    set_current_llm_deadline,
+)
 from app.providers.tavily import DEFAULT_TAVILY_MAX_RESULTS, TavilyProvider
 
 if TYPE_CHECKING:
@@ -47,6 +52,7 @@ if TYPE_CHECKING:
     from app.agents.mvp_recommendation.agent import MVPRecommendationAgent
     from app.agents.swot_risk.agent import SWOTRiskAgent
     from app.providers.llm_router import LLMFallbackService
+    from app.services.shared_research import SharedResearchService
 
 
 class FinalEvaluationMissingError(RuntimeError):
@@ -142,6 +148,7 @@ def _resolve_strategic_agents(
     gtm_agent: GTMStrategyAgent | Any | None,
     strategic_mode: StrategicExecutionMode,
     strategic_llm_service: LLMFallbackService | None,
+    shared_research_service: SharedResearchService | None = None,
 ) -> tuple[Any, Any, Any]:
     """Return configured strategic agents while preserving shared LLM budget ownership.
 
@@ -173,6 +180,7 @@ def _resolve_strategic_agents(
         resolved_swot = SWOTRiskAgent(
             mode=strategic_mode,
             llm_service=effective_llm_service,
+            research_service=shared_research_service,
         )
 
     resolved_mvp = mvp_agent
@@ -182,6 +190,7 @@ def _resolve_strategic_agents(
         resolved_mvp = MVPRecommendationAgent(
             mode=strategic_mode,
             llm_service=effective_llm_service,
+            research_service=shared_research_service,
         )
 
     resolved_gtm = gtm_agent
@@ -191,6 +200,7 @@ def _resolve_strategic_agents(
         resolved_gtm = GTMStrategyAgent(
             mode=strategic_mode,
             llm_service=effective_llm_service,
+            research_service=shared_research_service,
         )
 
     return resolved_swot, resolved_mvp, resolved_gtm
@@ -245,6 +255,7 @@ def build_two_phase_graph(
     gtm_agent: GTMStrategyAgent | Any | None = None,
     strategic_mode: StrategicExecutionMode = "demo",
     strategic_llm_service: LLMFallbackService | None = None,
+    shared_research_service: SharedResearchService | None = None,
     final_evaluation_composer: Any | None = None,
     policy: GraphExecutionPolicy | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -259,16 +270,20 @@ def build_two_phase_graph(
           -> [agent1, agent2, agent3]
           -> research_join
           -> strategic_fanout
-          -> [swot_risk, mvp_recommendation, gtm_strategy]
+          -> swot_risk
+          -> mvp_recommendation
+          -> gtm_strategy
           -> strategic_join
           -> final_evaluation_composer
           -> END
 
-    Both fan-in points use native LangGraph `NamedBarrierValue` edges so
-    `research_join`, `strategic_fanout`, `strategic_join`, and
-    `final_evaluation_composer` each run once per invocation and never drop
-    sibling branches on failure. Phase 2 reuses the single workflow deadline
-    established before Phase 1 fan-out and never resets it between phases.
+    Phase 1 runs Agents 01–03 in parallel with a native LangGraph `NamedBarrierValue`
+    join at `research_join`. Phase 2 executes Agents 04–06 sequentially
+    (`swot_risk -> mvp_recommendation -> gtm_strategy`) to avoid simultaneous LLM
+    provider bursts while preserving independent failure isolation (each node
+    catches errors and records its own status so subsequent nodes still execute).
+    Phase 2 reuses the single workflow deadline established before Phase 1 fan-out
+    and never resets it between phases.
     """
     # Lazy import prevents circular imports when strategic agent modules import
     # `app.graph.contracts` -> `app.graph.__init__` -> `app.graph.builder`.
@@ -288,6 +303,7 @@ def build_two_phase_graph(
         gtm_agent=gtm_agent,
         strategic_mode=strategic_mode,
         strategic_llm_service=strategic_llm_service,
+        shared_research_service=shared_research_service,
     )
 
     builder: StateGraph[OrchestrationGraphState] = StateGraph(OrchestrationGraphState)
@@ -308,15 +324,21 @@ def build_two_phase_graph(
     )
     builder.add_node(
         NODE_SWOT,
-        make_swot_node(resolved_swot, policy=active_policy, clock=clock),
+        make_swot_node(
+            resolved_swot, policy=active_policy, clock=clock, sleep=sleep, jitter_fn=jitter_fn
+        ),
     )
     builder.add_node(
         NODE_MVP,
-        make_mvp_node(resolved_mvp, policy=active_policy, clock=clock),
+        make_mvp_node(
+            resolved_mvp, policy=active_policy, clock=clock, sleep=sleep, jitter_fn=jitter_fn
+        ),
     )
     builder.add_node(
         NODE_GTM,
-        make_gtm_node(resolved_gtm, policy=active_policy, clock=clock),
+        make_gtm_node(
+            resolved_gtm, policy=active_policy, clock=clock, sleep=sleep, jitter_fn=jitter_fn
+        ),
     )
     builder.add_node(
         NODE_STRATEGIC_JOIN,
@@ -328,10 +350,12 @@ def build_two_phase_graph(
     )
 
     builder.add_edge(NODE_RESEARCH_JOIN, NODE_STRATEGIC_FANOUT)
+    # Sequential Phase 2 scheduling reduces simultaneous LLM provider bursts;
+    # reversible by restoring fan-out edges from NODE_STRATEGIC_FANOUT and barrier join.
     builder.add_edge(NODE_STRATEGIC_FANOUT, NODE_SWOT)
-    builder.add_edge(NODE_STRATEGIC_FANOUT, NODE_MVP)
-    builder.add_edge(NODE_STRATEGIC_FANOUT, NODE_GTM)
-    builder.add_edge([NODE_SWOT, NODE_MVP, NODE_GTM], NODE_STRATEGIC_JOIN)
+    builder.add_edge(NODE_SWOT, NODE_MVP)
+    builder.add_edge(NODE_MVP, NODE_GTM)
+    builder.add_edge(NODE_GTM, NODE_STRATEGIC_JOIN)
     builder.add_edge(NODE_STRATEGIC_JOIN, NODE_FINAL_EVALUATION)
     builder.add_edge(NODE_FINAL_EVALUATION, END)
 
@@ -426,6 +450,7 @@ def build_orchestration_graph(
     gtm_agent: GTMStrategyAgent | Any | None = None,
     strategic_mode: StrategicExecutionMode = "demo",
     strategic_llm_service: LLMFallbackService | None = None,
+    shared_research_service: SharedResearchService | None = None,
     final_evaluation_composer: Any | None = None,
 ) -> Any:
     """Compile a LangGraph orchestration graph for the requested topology."""
@@ -449,6 +474,7 @@ def build_orchestration_graph(
             gtm_agent=gtm_agent,
             strategic_mode=strategic_mode,
             strategic_llm_service=strategic_llm_service,
+            shared_research_service=shared_research_service,
             final_evaluation_composer=final_evaluation_composer,
             policy=policy,
             clock=clock,
@@ -487,11 +513,13 @@ class LangGraphAgentOrchestrator:
         gtm_agent: GTMStrategyAgent | Any | None = None,
         strategic_mode: StrategicExecutionMode = "demo",
         strategic_llm_service: LLMFallbackService | None = None,
+        shared_research_service: SharedResearchService | None = None,
         final_evaluation_composer: Any | None = None,
     ) -> None:
         self._policy = policy or DEFAULT_EXECUTION_POLICY
         self._clock = clock
         self._topology: GraphTopology = topology
+        self._shared_research_service = shared_research_service
         self._graph = build_orchestration_graph(
             agent1_runner=agent1_runner,
             agent2_agent=agent2_agent,
@@ -506,6 +534,7 @@ class LangGraphAgentOrchestrator:
             gtm_agent=gtm_agent,
             strategic_mode=strategic_mode,
             strategic_llm_service=strategic_llm_service,
+            shared_research_service=shared_research_service,
             final_evaluation_composer=final_evaluation_composer,
         )
 
@@ -559,22 +588,33 @@ class LangGraphAgentOrchestrator:
             policy=self._policy,
             now=self._clock(),
         )
-        final_state: OrchestrationGraphState = await self._graph.ainvoke(initial_state)
-        final_eval = final_state.get("final_evaluation")
-        if final_eval is None:
-            raise FinalEvaluationMissingError(
-                "Two-phase graph completed without producing a final evaluation."
-            )
-        if not isinstance(final_eval, FinalEvaluationResponse):
-            raise FinalEvaluationInvalidError(
-                f"Expected FinalEvaluationResponse, received {type(final_eval).__name__}."
-            )
-        expected_eval_id = f"eval:{original.run_id}"
-        if (
-            final_eval.metadata.run_id != original.run_id
-            or final_eval.metadata.evaluation_id != expected_eval_id
-        ):
-            raise FinalEvaluationInvalidError(
-                "Final evaluation identifiers did not match the current request."
-            )
-        return final_eval
+        workflow_deadline = float(initial_state["workflow_deadline_monotonic"])
+        parent_deadline = current_llm_deadline()
+        effective_deadline = (
+            min(workflow_deadline, parent_deadline)
+            if parent_deadline is not None
+            else workflow_deadline
+        )
+        deadline_token = set_current_llm_deadline(effective_deadline)
+        try:
+            final_state: OrchestrationGraphState = await self._graph.ainvoke(initial_state)
+            final_eval = final_state.get("final_evaluation")
+            if final_eval is None:
+                raise FinalEvaluationMissingError(
+                    "Two-phase graph completed without producing a final evaluation."
+                )
+            if not isinstance(final_eval, FinalEvaluationResponse):
+                raise FinalEvaluationInvalidError(
+                    f"Expected FinalEvaluationResponse, received {type(final_eval).__name__}."
+                )
+            expected_eval_id = f"eval:{original.run_id}"
+            if (
+                final_eval.metadata.run_id != original.run_id
+                or final_eval.metadata.evaluation_id != expected_eval_id
+            ):
+                raise FinalEvaluationInvalidError(
+                    "Final evaluation identifiers did not match the current request."
+                )
+            return final_eval
+        finally:
+            reset_current_llm_deadline(deadline_token)

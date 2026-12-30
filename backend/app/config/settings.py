@@ -4,11 +4,24 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from dotenv import load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 ApplicationMode = Literal["demo", "live"]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+BACKEND_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+
+
+def load_backend_env(*, override: bool = True) -> bool:
+    """Load backend/.env resolved relative to this file, independent of CWD.
+
+    When backend/.env does not exist (e.g., production/container deployments),
+    this is a no-op and process environment variables remain untouched.
+    """
+    if BACKEND_ENV_PATH.is_file():
+        return bool(load_dotenv(dotenv_path=BACKEND_ENV_PATH, override=override))
+    return False
 
 
 class ApplicationConfig(BaseModel):
@@ -64,15 +77,22 @@ class ApplicationConfig(BaseModel):
 def load_config(environ: dict[str, str] | None = None) -> ApplicationConfig:
     """Load supported environment settings without logging credential values."""
 
-    values = os.environ if environ is None else environ
+    if environ is None:
+        load_backend_env(override=True)
+        values = os.environ
+    else:
+        values = environ
     raw_mode = values.get("VALIDATOR_MODE", "demo").strip().lower()
     raw_origins = values.get("CORS_ALLOWED_ORIGINS", "")
     raw_database_path = values.get("VALIDATOR_DB_PATH")
+    raw_gemini_key = (values.get("GEMINI_API_KEY") or "").strip() or None
+    raw_tavily_key = (values.get("TAVILY_API_KEY") or "").strip() or None
+    raw_gemini_model = (values.get("GEMINI_MODEL") or "").strip() or None
     return ApplicationConfig(
         mode=raw_mode,  # type: ignore[arg-type]
-        gemini_api_key=values.get("GEMINI_API_KEY") or None,
-        tavily_api_key=values.get("TAVILY_API_KEY") or None,
-        gemini_model=values.get("GEMINI_MODEL") or None,
+        gemini_api_key=raw_gemini_key,
+        tavily_api_key=raw_tavily_key,
+        gemini_model=raw_gemini_model,
         gemini_timeout_seconds=float(
             values.get("GEMINI_TIMEOUT_SECONDS", values.get("PROVIDER_TIMEOUT_SECONDS", "30"))
         ),
