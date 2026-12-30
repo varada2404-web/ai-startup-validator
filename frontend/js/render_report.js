@@ -41,52 +41,39 @@ import {
   renderSwotRiskSection,
 } from "./render_strategy.js";
 import { renderAdvisorSection } from "./advisor.js";
+import { exportEvaluationPdfReport, renderExportReportSection } from "./render_pdf_report.js";
+import {
+  closeEvidenceDrawer,
+  createEvidenceCatalog,
+  openEvidenceDrawer,
+  renderStatusBadge,
+} from "./ui_components.js";
 
 const NAV_TABS = Object.freeze([
   ["all", "Full Evaluation"],
-  ["overview", "Executive Overview"],
-  ["idea", "01 Idea"],
-  ["market", "02 Market"],
-  ["competitors", "03 Competitors"],
-  ["swot", "04 SWOT & Risk"],
-  ["mvp", "05 MVP"],
-  ["gtm", "06 Go-to-Market"],
-  ["advisor", "07 Advisor"],
-  ["consistency", "Consistency"],
+  ["overview", "Overview"],
+  ["idea", "Concept Brief"],
+  ["market", "Market Opportunity"],
+  ["competitors", "Competitive Landscape"],
+  ["swot", "Risks & SWOT"],
+  ["mvp", "MVP Roadmap"],
+  ["gtm", "Go-to-Market"],
+  ["advisor", "AI Advisor"],
+  ["export", "Export Report"],
   ["evidence", "Evidence Library"],
+  ["consistency", "Consistency"],
   ["diagnostics", "Diagnostics"],
 ]);
 
-function createEvidenceResolvers(evidenceSection) {
-  const evidence = evidenceSection || {};
-  const sourceIds = new Set(
-    (Array.isArray(evidence.canonical_sources) ? evidence.canonical_sources : [])
-      .map((source) => source?.canonical_source_id || source?.source_id)
-      .filter((id) => typeof id === "string" && id),
-  );
-  const originalToCanonical = new Map();
-  const mappings = evidence.original_source_id_mappings;
-  if (mappings && typeof mappings === "object" && !Array.isArray(mappings)) {
-    for (const [originalId, canonicalId] of Object.entries(mappings)) {
-      if (typeof originalId === "string" && sourceIds.has(canonicalId)) {
-        originalToCanonical.set(originalId, canonicalId);
-      }
-    }
-  } else if (Array.isArray(mappings)) {
-    for (const mapping of mappings) {
-      if (typeof mapping?.original_source_id === "string" && sourceIds.has(mapping?.canonical_source_id)) {
-        originalToCanonical.set(mapping.original_source_id, mapping.canonical_source_id);
-      }
-    }
-  }
-  const claimIds = new Set(
-    (Array.isArray(evidence.canonical_claims) ? evidence.canonical_claims : [])
-      .map((claim) => claim?.claim_id)
-      .filter((id) => typeof id === "string" && id),
-  );
+function createEvidenceResolvers(evidenceSection, { onJumpToEvidence = null } = {}) {
+  const catalog = createEvidenceCatalog(evidenceSection);
   return {
-    resolveSourceId: (id) => sourceIds.has(id) ? id : originalToCanonical.get(id) || null,
-    resolveClaimId: (id) => claimIds.has(id) ? id : null,
+    resolveSourceId: (id) =>
+      catalog.byCanonicalId.has(id) ? id : catalog.originalToCanonical.get(id) || null,
+    resolveClaimId: (id) => (catalog.claimsById.has(id) ? id : null),
+    resolveSourceRecord: catalog.resolveSourceRecord,
+    onOpenEvidence: (record, requestedId) =>
+      openEvidenceDrawer(record, { requestedId, onJumpToEvidence }),
   };
 }
 
@@ -101,26 +88,15 @@ export function renderEvaluationMetadataStrip(container, metadata) {
     return;
   }
   container.hidden = false;
+  container.className = "tp-meta-strip pc-meta-subtitle";
 
-  const entries = [
-    ["Evaluation ID", metadata.evaluation_id || "—"],
-    ["Run ID", metadata.run_id || "—"],
-    ["Overall Status", statusDisplayLabel(metadata.overall_workflow_status)],
-    ["Phase 1 (Research)", statusDisplayLabel(metadata.phase1_status)],
-    ["Phase 2 (Strategy)", statusDisplayLabel(metadata.phase2_status)],
-    ["Completeness", formatLabel(metadata.completeness || "—")],
-    [
-      "Composer",
-      `${statusDisplayLabel(metadata.composer_status)}${metadata.composer_version ? ` (v${metadata.composer_version})` : ""}`,
-    ],
-    ["Generated", formatTimestamp(metadata.generated_at)],
-  ];
-
-  for (const [label, value] of entries) {
-    const item = el("div", "tp-meta-item");
-    item.append(el("span", "tp-meta-label", label));
-    item.append(el("span", "tp-meta-value", value));
-    container.append(item);
+  const generatedText = formatTimestamp(metadata.generated_at);
+  container.append(el("span", "", `Generated ${generatedText}`));
+  container.append(el("span", "pc-meta-subtitle-sep", "·"));
+  container.append(renderStatusBadge(metadata.overall_workflow_status, "Status"));
+  if (metadata.completeness) {
+    container.append(el("span", "pc-meta-subtitle-sep", "·"));
+    container.append(el("span", "", `Completeness: ${formatLabel(metadata.completeness)}`));
   }
 }
 
@@ -204,18 +180,8 @@ function renderExecutiveOverviewSection(response) {
     const mCard = el("div", "tp-subcard");
     mCard.append(el("h4", "", title));
     const bRow = el("div", "tp-badge-row");
-    bRow.append(
-      createBadge(
-        `Exec: ${statusDisplayLabel(section?.execution_status || "waiting")}`,
-        statusBadgeVariant(section?.execution_status || "waiting"),
-      ),
-    );
-    bRow.append(
-      createBadge(
-        `Output: ${statusDisplayLabel(section?.availability || "unavailable")}`,
-        statusBadgeVariant(section?.availability || "unavailable"),
-      ),
-    );
+    bRow.append(renderStatusBadge(section?.execution_status || "pending", "Exec"));
+    bRow.append(renderStatusBadge(section?.availability || "unavailable", "Output"));
     mCard.append(bRow);
     matrixGrid.append(mCard);
   }
@@ -269,7 +235,10 @@ function renderExecutiveOverviewSection(response) {
 // ---------------------------------------------------------------------------
 // 9. Cross-Agent Consistency
 // ---------------------------------------------------------------------------
-function renderCrossAgentConsistencySection(consistency, { onJumpToEvidence = null } = {}) {
+function renderCrossAgentConsistencySection(
+  consistency,
+  { onJumpToEvidence = null, evidenceOptions = {} } = {},
+) {
   const cc = consistency || {};
   const card = el("section", "report-section-card");
   card.id = "cross-agent-consistency";
@@ -330,7 +299,10 @@ function renderCrossAgentConsistencySection(consistency, { onJumpToEvidence = nu
         appendField(iCard, "Finding References", issue.finding_references.join(", "));
       }
       appendField(iCard, "Uncertainty Explanation", issue.uncertainty_explanation);
-      appendEvidenceRefs(iCard, issue.evidence_references, { onJump: onJumpToEvidence });
+      appendEvidenceRefs(iCard, issue.evidence_references, {
+        ...evidenceOptions,
+        onJump: onJumpToEvidence,
+      });
       grid.append(iCard);
     }
     issueSub.append(grid);
@@ -363,9 +335,13 @@ function renderCrossAgentConsistencySection(consistency, { onJumpToEvidence = nu
 // ---------------------------------------------------------------------------
 function renderEvidenceConfidenceSection(
   evidenceSection,
-  { marketAssessment = null, onJumpToEvidence = null } = {},
+  { marketAssessment = null, onJumpToEvidence = null, evidenceOptions = null } = {},
 ) {
   const ec = evidenceSection || {};
+  const resolvedEvidenceOptions = {
+    ...(evidenceOptions || createEvidenceResolvers(ec)),
+    onJump: onJumpToEvidence,
+  };
   const card = el("section", "report-section-card");
   card.id = "evidence-confidence";
 
@@ -537,7 +513,7 @@ function renderEvidenceConfidenceSection(
       if (Array.isArray(cl.supporting_excerpts) && cl.supporting_excerpts.length > 0) {
         appendLabeledList(cCard, "Supporting excerpts", cl.supporting_excerpts.map((ref) => `${ref.source_title || ref.canonical_source_id}: ${ref.excerpt || ""}`));
       }
-      appendEvidenceRefs(cCard, cl.canonical_source_ids || cl.source_ids, evidenceOptions);
+      appendEvidenceRefs(cCard, cl.canonical_source_ids || cl.source_ids, resolvedEvidenceOptions);
       grid.append(cCard);
     }
     clSub.append(grid);
@@ -585,7 +561,7 @@ function renderEvidenceConfidenceSection(
             ? [nf.original_source_id]
             : [],
           claim_ids: claimRefs,
-        }, evidenceOptions);
+        }, resolvedEvidenceOptions);
       } else {
         evidenceCell.textContent = "No source or claim reference provided.";
       }
@@ -752,7 +728,7 @@ function renderEvidenceConfidenceSection(
 // ---------------------------------------------------------------------------
 // 11. Execution & Limitations Diagnostics
 // ---------------------------------------------------------------------------
-function renderDiagnosticsSection(diagnostics, { onJumpToEvidence = null } = {}) {
+function renderDiagnosticsSection(diagnostics, { metadata = null, onJumpToEvidence = null } = {}) {
   const diag = diagnostics || {};
   const card = el("section", "report-section-card");
   card.id = "execution-diagnostics";
@@ -765,11 +741,31 @@ function renderDiagnosticsSection(diagnostics, { onJumpToEvidence = null } = {})
     el(
       "p",
       "tp-section-lead",
-      "Per-agent execution status, attempts, retries, latencies, skipped or degraded nodes, and composer errors.",
+      "Evaluation identifiers, per-agent execution status, attempts, retries, latencies, skipped or degraded nodes, and composer errors.",
     ),
   );
   header.append(titleWrap);
   card.append(header);
+
+  if (metadata && typeof metadata === "object") {
+    const metaSub = el("div", "tp-subsection");
+    metaSub.append(el("h4", "tp-subsection-title", "Evaluation Run Metadata"));
+    const metaBox = el("div", "tp-subcard");
+    appendField(metaBox, "Evaluation ID", metadata.evaluation_id || "—");
+    appendField(metaBox, "Run ID", metadata.run_id || "—");
+    appendField(metaBox, "Overall Status", statusDisplayLabel(metadata.overall_workflow_status));
+    appendField(metaBox, "Phase 1 (Research)", statusDisplayLabel(metadata.phase1_status));
+    appendField(metaBox, "Phase 2 (Strategy)", statusDisplayLabel(metadata.phase2_status));
+    appendField(metaBox, "Completeness", formatLabel(metadata.completeness || "—"));
+    appendField(
+      metaBox,
+      "Composer",
+      `${statusDisplayLabel(metadata.composer_status)}${metadata.composer_version ? ` (v${metadata.composer_version})` : ""}`,
+    );
+    appendField(metaBox, "Generated", formatTimestamp(metadata.generated_at));
+    metaSub.append(metaBox);
+    card.append(metaSub);
+  }
 
   // Summary status groups
   const buckets = [
@@ -941,6 +937,24 @@ function renderDiagnosticsSection(diagnostics, { onJumpToEvidence = null } = {})
 // Unified Top-Level FinalEvaluationResponse Renderer
 // ---------------------------------------------------------------------------
 let _activeAdvisorDeactivate = null;
+let _activeExportPdfHandler = null;
+
+function syncTopbarExportButton(handler) {
+  if (typeof document === "undefined") return;
+  const btn = document.querySelector("#topbar-export-pdf-button");
+  if (!btn) return;
+  if (_activeExportPdfHandler) {
+    btn.removeEventListener("click", _activeExportPdfHandler);
+    _activeExportPdfHandler = null;
+  }
+  if (typeof handler === "function") {
+    _activeExportPdfHandler = handler;
+    btn.addEventListener("click", handler);
+    btn.hidden = false;
+  } else {
+    btn.hidden = true;
+  }
+}
 
 export function renderFinalEvaluationReport(
   response,
@@ -983,6 +997,7 @@ export function renderFinalEvaluationReport(
   if (!response) {
     if (metaNode) metaNode.hidden = true;
     if (modeNode) modeNode.hidden = true;
+    syncTopbarExportButton(null);
     return;
   }
 
@@ -1008,6 +1023,7 @@ export function renderFinalEvaluationReport(
   const sectionCards = new Map();
 
   let advisorHandle = null;
+  let exportHandle = null;
 
   const selectSection = (targetKey) => {
     for (const [key, btn] of filterButtons) {
@@ -1023,13 +1039,19 @@ export function renderFinalEvaluationReport(
     } else if (advisorHandle && typeof advisorHandle.deactivate === "function") {
       advisorHandle.deactivate();
     }
+    if (targetKey === "export" && exportHandle && typeof exportHandle.refresh === "function") {
+      exportHandle.refresh();
+    }
   };
 
   const jumpToEvidence = () => {
     const evCard = sectionCards.get("evidence");
     if (evCard && evCard.hidden) selectSection("evidence");
   };
-  const evidenceOptions = createEvidenceResolvers(response.evidence_and_confidence);
+  closeEvidenceDrawer();
+  const evidenceOptions = createEvidenceResolvers(response.evidence_and_confidence, {
+    onJumpToEvidence: jumpToEvidence,
+  });
 
   if (navNode) {
     const navBar = el("div", "report-nav-bar");
@@ -1050,21 +1072,51 @@ export function renderFinalEvaluationReport(
   }
 
   const overviewCard = renderExecutiveOverviewSection(response);
-  const ideaCard = renderIdeaResearchSection(response.idea_research, response.metadata, { onJumpToEvidence: jumpToEvidence });
-  const marketCard = renderMarketAssessmentSection(response.market_assessment, { onJumpToEvidence: jumpToEvidence });
-  const compCard = renderCompetitiveAssessmentSection(response.competitive_assessment, { onJumpToEvidence: jumpToEvidence });
-  const swotCard = renderSwotRiskSection(response.swot_risk_assessment, { onJumpToEvidence: jumpToEvidence });
-  const mvpCard = renderMvpSection(response.mvp_recommendation, { onJumpToEvidence: jumpToEvidence });
-  const gtmCard = renderGtmSection(response.gtm_strategy, { onJumpToEvidence: jumpToEvidence });
+  const ideaCard = renderIdeaResearchSection(response.idea_research, response.metadata, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
+  const marketCard = renderMarketAssessmentSection(response.market_assessment, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
+  const compCard = renderCompetitiveAssessmentSection(response.competitive_assessment, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
+  const swotCard = renderSwotRiskSection(response.swot_risk_assessment, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
+  const mvpCard = renderMvpSection(response.mvp_recommendation, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
+  const gtmCard = renderGtmSection(response.gtm_strategy, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
   advisorHandle = renderAdvisorSection(response);
   _activeAdvisorDeactivate = advisorHandle.deactivate || null;
   const advisorCard = advisorHandle.card;
-  const consistencyCard = renderCrossAgentConsistencySection(response.cross_agent_consistency, { onJumpToEvidence: jumpToEvidence });
+  exportHandle = renderExportReportSection(response, {
+    getAdvisorSnapshot: () => advisorHandle?.getSnapshot?.() || null,
+  });
+  const exportCard = exportHandle.card;
+  syncTopbarExportButton(() => {
+    exportEvaluationPdfReport(response, advisorHandle?.getSnapshot?.() || null);
+  });
+  const consistencyCard = renderCrossAgentConsistencySection(response.cross_agent_consistency, {
+    onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
+  });
   const evidenceCard = renderEvidenceConfidenceSection(response.evidence_and_confidence, {
     marketAssessment: response.market_assessment,
     onJumpToEvidence: jumpToEvidence,
+    evidenceOptions,
   });
   const diagnosticsCard = renderDiagnosticsSection(response.execution_and_limitations, {
+    metadata: response.metadata,
     onJumpToEvidence: jumpToEvidence,
   });
 
@@ -1077,8 +1129,9 @@ export function renderFinalEvaluationReport(
     ["mvp", mvpCard],
     ["gtm", gtmCard],
     ["advisor", advisorCard],
-    ["consistency", consistencyCard],
+    ["export", exportCard],
     ["evidence", evidenceCard],
+    ["consistency", consistencyCard],
     ["diagnostics", diagnosticsCard],
   ];
 

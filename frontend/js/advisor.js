@@ -16,6 +16,13 @@ import {
 } from "./dom.js";
 import { sendAdvisorMessage, startAdvisorSession } from "./advisor-api.js";
 import { createVoiceController } from "./advisor-voice.js";
+import {
+  extractPublisherDomain,
+  openEvidenceDrawer,
+  renderAgentHeader,
+  renderConfidenceIndicator,
+  renderVerdictBadge,
+} from "./ui_components.js";
 
 const VERDICT_VARIANT = Object.freeze({
   GO: "succeeded",
@@ -40,17 +47,16 @@ function renderSourcePills(container, evidenceSources) {
   const row = el("div", "advisor-source-pills");
   for (const src of sources) {
     if (!src || typeof src !== "object") continue;
-    const title = String(src.title || src.publisher || src.domain || "Verified Source").trim();
-    const url = typeof src.url === "string" && /^https?:\/\//i.test(src.url.trim()) ? src.url.trim() : null;
-    if (url) {
-      const link = createExternalLink(url, title, "advisor-source-pill advisor-source-pill-link");
-      link.title = src.domain ? `${title} (${src.domain})` : title;
-      row.append(link);
-    } else {
-      const pill = el("span", "advisor-source-pill advisor-source-pill-static", title);
-      pill.title = "Source URL unavailable in persisted evaluation";
-      row.append(pill);
-    }
+    const domain = extractPublisherDomain(src.url);
+    const label = domain || String(src.publisher || src.title || "Verified Source").trim();
+    const btn = el("button", "pc-citation-pill");
+    btn.type = "button";
+    btn.title = src.title ? `${label} — ${src.title}` : label;
+    btn.append(el("span", "pc-citation-pill-domain", label));
+    safeAddListener(btn, "click", () => {
+      openEvidenceDrawer(src, { requestedId: src.source_id || src.canonical_source_id || null });
+    });
+    row.append(btn);
   }
   wrap.append(row);
   container.append(wrap);
@@ -63,13 +69,15 @@ function renderAssessmentCard(container, sessionData) {
 
   const card = el("div", "advisor-assessment-card");
 
-  // Top verdict strip
+  // Top verdict strip (standardized GO / VALIDATE / PIVOT badge)
   const topRow = el("div", "advisor-assessment-top");
   const verdict = String(assessment.verdict || "VALIDATE").toUpperCase();
-  topRow.append(createBadge(`Verdict: ${verdict}`, VERDICT_VARIANT[verdict] || "partial"));
+  const verdictBadge = renderVerdictBadge(verdict) || createBadge(`Verdict: ${verdict}`, VERDICT_VARIANT[verdict] || "partial");
+  topRow.append(verdictBadge);
 
-  if (assessment.confidence) {
-    topRow.append(createBadge(`Confidence: ${formatLabel(assessment.confidence)}`, "neutral"));
+  const confBadge = renderConfidenceIndicator(assessment.confidence);
+  if (confBadge) {
+    topRow.append(confBadge);
   }
   if (sessionData.advisor_status === "fallback") {
     topRow.append(createBadge("Deterministic Local Fallback", "warn"));
@@ -163,20 +171,17 @@ export function renderAdvisorSection(evaluationResponse) {
   const card = el("section", "report-section-card advisor-section");
   card.id = "startup-advisor";
 
-  // Header
-  const header = el("div", "report-section-header");
-  const titleWrap = el("div", "report-section-title-wrap");
-  titleWrap.append(el("span", "tp-phase-kicker", "AGENT 07 · OPTIONAL STARTUP ADVISOR"));
-  titleWrap.append(el("h3", "report-section-title", "Dual-Mode Startup Advisor"));
-  titleWrap.append(
-    el(
-      "p",
-      "tp-section-lead",
-      "Ask follow-up questions by voice or text. Answers stay strictly grounded in your persisted PitchCheck evaluation with zero fabricated citations.",
-    ),
+  // Unified Agent 07 Header
+  card.append(
+    renderAgentHeader({
+      agentNumber: "07",
+      phase: "OPTIONAL STARTUP ADVISOR",
+      title: "Dual-Mode Startup Advisor",
+      subtitle:
+        "Ask follow-up questions by voice or text. Answers stay strictly grounded in your persisted PitchCheck evaluation with zero fabricated citations.",
+      icon: "07",
+    }),
   );
-  header.append(titleWrap);
-  card.append(header);
 
   if (!evaluationId) {
     card.append(
@@ -193,6 +198,7 @@ export function renderAdvisorSection(evaluationResponse) {
   const state = {
     sessionLoaded: false,
     sessionLoading: false,
+    sessionData: null,
     sending: false,
     mode: "text", // "text" | "voice"
     history: [], // [{ role: "user" | "advisor", text, spoken_response?, intent?, verdict?, action_items?, confidence?, evidence_sources?, advisor_status? }]
@@ -341,7 +347,8 @@ export function renderAdvisorSection(evaluationResponse) {
       if (msg.role === "advisor") {
         if (msg.verdict) {
           metaRow.append(
-            createBadge(msg.verdict, VERDICT_VARIANT[msg.verdict] || "partial"),
+            renderVerdictBadge(msg.verdict) ||
+              createBadge(msg.verdict, VERDICT_VARIANT[msg.verdict] || "partial"),
           );
         }
         if (msg.intent) {
@@ -417,6 +424,7 @@ export function renderAdvisorSection(evaluationResponse) {
     try {
       const data = await startAdvisorSession(evaluationId);
       state.sessionLoaded = true;
+      state.sessionData = data;
       renderAssessmentCard(assessmentHost, data);
     } catch (err) {
       clearChildren(assessmentHost);
@@ -534,5 +542,10 @@ export function renderAdvisorSection(evaluationResponse) {
       voice.stopListening();
       voice.stopSpeaking();
     },
+    getSnapshot: () => ({
+      sessionLoaded: state.sessionLoaded,
+      sessionData: state.sessionData,
+      history: state.history.map((m) => ({ ...m })),
+    }),
   };
 }
